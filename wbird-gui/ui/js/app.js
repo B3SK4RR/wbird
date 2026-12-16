@@ -1,7 +1,8 @@
 // wbird GUI: one state object, one delegated event handler, full re-render of the active view.
 // Every number and sentence on screen comes from the wbird library through a Tauri command.
 
-import { invoke, setWindowTitle, hasRuntime, windowControl, isWindowMaximized, onWindowResized } from "./api.js";
+import { invoke, openChannel, setWindowTitle, hasRuntime, windowControl, isWindowMaximized, onWindowResized } from "./api.js";
+import { IDLE_FIRE, applyFireEvent, fireFooterText, fireElapsedText, createRunListener } from "./fire-events.js";
 import { esc, shortPath, plural, clock, num, pad2, duration } from "./util.js";
 import { skeletonFor, detailSkeleton } from "./views/skeleton.js";
 import { keyGroups, keycapsHtml, isTyping } from "./keys.js";
@@ -196,21 +197,14 @@ async function select(index) {
 // ---------- live fire: arming, the running subprocess, and the result ----------
 
 let armTimer = 0;
-let firePoll = 0;
 
 function stopArmTimer() {
   clearInterval(armTimer);
   armTimer = 0;
 }
 
-function stopFirePoll() {
-  clearInterval(firePoll);
-  firePoll = 0;
-}
-
 function stopFireTimers() {
   stopArmTimer();
-  stopFirePoll();
 }
 
 /** Ticks the arm's expiry on screen. The backend enforces the same expiry at confirm time. */
@@ -231,26 +225,23 @@ function startArmTimer() {
   }, 1000);
 }
 
-/** Polls the backend while a command runs. The elapsed time and pid come from the real process. */
-function startFirePoll() {
-  stopFirePoll();
-  firePoll = setInterval(async () => {
-    const f = state.fire;
-    if (!f || f.phase !== "running") return stopFirePoll();
-    try {
-      const s = await invoke("fire_status");
-      const elapsed = s.running ? s.elapsed_ms : Date.now() - f.startedAt;
-      const timeEl = document.querySelector("[data-fire-elapsed]");
-      if (timeEl) timeEl.textContent = `${(elapsed / 1000).toFixed(1)}s`;
-      if (s.pid && f.pid !== s.pid) {
-        f.pid = s.pid;
-        const pidEl = document.querySelector("[data-fire-pid]");
-        if (pidEl) pidEl.textContent = `pid ${s.pid}`;
-      }
-    } catch (_) {
-      // A missed poll changes nothing: the confirm call itself reports the outcome.
-    }
-  }, 250);
+// What the footer and the fire panel show about the running command. Set only by the channel the
+// backend pushes into while a confirmed command runs, so nothing here asks the backend for it.
+let fireStatus = IDLE_FIRE;
+
+/** Shows the running command's progress from one pushed message, in the footer and on the fire panel. */
+function onFireMessage(message) {
+  fireStatus = applyFireEvent(fireStatus, message);
+  paintFire(fireStatus);
+  const f = state.fire;
+  if (!f || f.phase !== "running") return;
+  const timeEl = document.querySelector("[data-fire-elapsed]");
+  if (timeEl) timeEl.textContent = fireElapsedText(fireStatus.elapsedMs);
+  if (fireStatus.pid && f.pid !== fireStatus.pid) {
+    f.pid = fireStatus.pid;
+    const pidEl = document.querySelector("[data-fire-pid]");
+    if (pidEl) pidEl.textContent = `pid ${fireStatus.pid}`;
+  }
 }
 
 async function disarm() {
@@ -762,11 +753,17 @@ const actions = {
     f.phase = "running";
     f.startedAt = Date.now();
     f.pid = null;
+    // Messages from this run count only until its command returns (see createRunListener).
+    const run = createRunListener(onFireMessage);
+    const channel = openChannel((message) => run.handle(message));
+    fireStatus = { running: true, pid: null, elapsedMs: 0 };
     renderAll();
-    startFirePoll();
+    paintFire(fireStatus);
     try {
-      const reply = await invoke("confirm_fire", { token: f.token });
-      stopFirePoll();
+      const reply = await invoke("confirm_fire", { token: f.token, onEvent: channel });
+      run.close();
+      fireStatus = IDLE_FIRE;
+      paintFire(fireStatus);
       f.phase = "done";
       f.ok = reply.ok;
       f.result = reply.entry;
@@ -776,7 +773,9 @@ const actions = {
       const extra = reply.recorded.length ? ` ${reply.recorded.length} new fact(s) recorded in the store.` : "";
       toast(reply.ok ? `Fired. The command exited 0.${extra}` : `Fired, but it did not succeed: ${reply.entry.outcome}`, reply.ok ? "ok" : "err");
     } catch (err) {
-      stopFirePoll();
+      run.close();
+      fireStatus = IDLE_FIRE;
+      paintFire(fireStatus);
       f.phase = "refused";
       f.reason = String(err);
       state.log = await loadLog();
@@ -1286,11 +1285,10 @@ $("#aboutDialog").addEventListener("click", (event) => {
 
 // ---------- telemetry footer ----------
 
-// Latency is every backend call's measured round trip (see api.js). A once-a-second heartbeat keeps the
-// chart moving while the window is idle: it is the existing fire_status command, which also reports
-// whether a fire is running. None of the numbers on the footer are generated.
+// Latency is every backend call's measured round trip (see api.js), and the footer repaints each time one
+// finishes. Whether a fire runs is pushed over a channel (see onFireMessage), so nothing is polled. None of
+// the numbers on the footer are generated.
 const telemetryView = { chart: null, started: performance.now() };
-const TELEMETRY_BEAT_MS = 1000;
 
 function mountLatencyChart() {
   const host = $("#tmChart");
@@ -1336,28 +1334,19 @@ function paintTelemetry() {
 function paintFire(status) {
   const el = $("#tmFire");
   el.classList.toggle("live", Boolean(status.running));
-  el.textContent = status.running
-    ? `running · ${status.pid ? `pid ${status.pid}` : "starting"} · ${(status.elapsed_ms / 1000).toFixed(1)}s`
-    : "idle";
-}
-
-async function heartbeat() {
-  try {
-    paintFire(await invoke("fire_status"));
-  } catch (_) {
-    // A missed beat changes nothing; the next one will try again.
-  }
-  paintTelemetry();
+  el.textContent = fireFooterText(status);
 }
 
 function startTelemetry() {
   $("#tmUptime").textContent = duration(0);
   mountLatencyChart();
   paintTelemetry();
+  // The footer repaints when a real backend call finishes, so its numbers are always measured.
+  telemetry.subscribe(paintTelemetry);
+  paintFire(IDLE_FIRE);
   setInterval(() => {
     $("#tmUptime").textContent = duration(performance.now() - telemetryView.started);
   }, 1000);
-  if (hasRuntime) setInterval(heartbeat, TELEMETRY_BEAT_MS);
 }
 
 startTelemetry();

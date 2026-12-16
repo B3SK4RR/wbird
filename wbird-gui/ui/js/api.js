@@ -17,6 +17,17 @@ export function invoke(command, args) {
   return T.core.invoke(command, args).finally(() => telemetry.record(command, performance.now() - started));
 }
 
+/**
+ * Opens a channel the backend can push messages into: pass it to a command as an argument, and each
+ * `send` from Rust calls `onMessage`. The window never polls for what a running command reports.
+ */
+export function openChannel(onMessage) {
+  if (!hasRuntime || !T.core.Channel) return null;
+  const channel = new T.core.Channel();
+  channel.onmessage = onMessage;
+  return channel;
+}
+
 export async function setWindowTitle(title) {
   if (!hasRuntime || !T.window) return;
   try {
