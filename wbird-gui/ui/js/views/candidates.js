@@ -6,6 +6,7 @@
 import { esc, num, pct, pad2, plural } from "../util.js";
 import { emptyPanel } from "./common.js";
 import { groupSteps, contextPhrase } from "../fold.js";
+import { detailSkeleton } from "./skeleton.js";
 
 const SORTS = [
   ["cost", "Cost"],
@@ -317,7 +318,7 @@ export function detailHtml(ctx) {
     return emptyPanel("Candidate detail", session.note || "No candidates to explain.");
   }
   if (!detail || detail.index !== state.selected) {
-    return emptyPanel("Candidate detail", "Loading this candidate...");
+    return detailSkeleton();
   }
   const summary = session.candidates[detail.index];
   const head = `
