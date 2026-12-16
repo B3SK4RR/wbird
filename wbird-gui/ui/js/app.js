@@ -33,6 +33,8 @@ export const state = {
   draftFrom: "",
   draftTo: "",
   reveal: false,
+  // Raw secrets by credential id, filled only by an explicit Reveal click (see toggleReveal).
+  revealed: new Map(),
   query: "",
   queryResult: null,
   queryError: null,
@@ -114,6 +116,9 @@ async function applyBoot(boot) {
   state.boot = boot;
   state.loading = false;
   state.details = new Map();
+  // A new payload carries masked secrets only, so reveal starts hidden again.
+  state.reveal = false;
+  state.revealed = new Map();
   // The inputs start blank, so a secret-bearing objective never lands in a text field. Blank
   // means "use the derived objective", which is what the placeholders show.
   state.draftFrom = "";
@@ -469,8 +474,27 @@ const actions = {
     }
   },
 
-  toggleReveal() {
-    state.reveal = !state.reveal;
+  // Hiding drops the raw values from the page. Revealing asks the backend for each credential's
+  // secret, one command per row; the secrets are never part of the normal view payload.
+  async toggleReveal() {
+    if (state.reveal) {
+      state.reveal = false;
+      state.revealed = new Map();
+      renderView();
+      return;
+    }
+    const rows = state.boot?.session?.facts?.credentials ?? [];
+    try {
+      const pairs = await Promise.all(
+        rows.map(async (row) => [row.id, await invoke("reveal_credential_secret", { id: row.id })]),
+      );
+      state.revealed = new Map(pairs);
+      state.reveal = true;
+    } catch (err) {
+      state.revealed = new Map();
+      state.reveal = false;
+      toast(`Could not reveal secrets: ${err}`, "err");
+    }
     renderView();
   },
 

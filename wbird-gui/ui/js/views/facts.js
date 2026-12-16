@@ -4,9 +4,12 @@ import { esc, plural } from "../util.js";
 
 const MAX_ROWS = 400;
 
-function maskSecret(secret, reveal) {
-  if (reveal) return esc(secret);
-  return `<span class="secret masked" title="Hidden. Use Reveal secrets to show.">${"•".repeat(Math.min(12, Math.max(6, String(secret).length)))}</span>`;
+// The row's `secret` is already the masked placeholder, computed by the backend. The raw value is
+// in `revealed` only after the operator clicks Reveal secrets, and it is dropped again on Hide.
+function secretCell(row, revealed) {
+  const value = revealed.get(row.id);
+  if (value !== undefined) return esc(value);
+  return `<span class="secret masked" title="Hidden. Use Reveal secrets to show.">${esc(row.secret)}</span>`;
 }
 
 function table(headers, rows, emptyText) {
@@ -82,8 +85,7 @@ function queryPanel(ctx) {
 export function render(ctx) {
   const { session, state } = ctx;
   const f = session.facts;
-  const reveal = state.reveal;
-  const revealBtn = `<button class="btn small ghost" type="button" data-action="toggle-reveal">${reveal ? "Hide secrets" : "Reveal secrets"}</button>`;
+  const revealBtn = `<button class="btn small ghost" type="button" data-action="toggle-reveal">${state.reveal ? "Hide secrets" : "Reveal secrets"}</button>`;
 
   const targets = table(["id", "host"], f.targets.map((t) => [esc(t.id), esc(t.host)]), "No targets recorded.");
   const services = table(
@@ -93,7 +95,7 @@ export function render(ctx) {
   );
   const creds = table(
     ["host", "principal", "secret", "kind", "port", "service"],
-    f.credentials.map((c) => [esc(c.target), esc(c.principal), maskSecret(c.secret, reveal), esc(c.kind), esc(c.port ?? "-"), esc(c.service ?? "-")]),
+    f.credentials.map((c) => [esc(c.target), esc(c.principal), secretCell(c, state.revealed), esc(c.kind), esc(c.port ?? "-"), esc(c.service ?? "-")]),
     "No credentials recorded.",
   );
   const access = table(

@@ -80,6 +80,13 @@ fn set_step_field(
     with_view(&shared, |v| model::set_step_field(v, candidate, step, &field, &value))
 }
 
+/// Returns one credential's raw secret. The frontend calls this only when the operator reveals
+/// secrets, one credential at a time; no other command carries a secret.
+#[tauri::command]
+fn reveal_credential_secret(shared: State<'_, Shared>, id: usize) -> Result<String, String> {
+    with_view(&shared, |v| model::reveal_credential_secret(v, id))
+}
+
 #[tauri::command]
 fn dispatch_step(shared: State<'_, Shared>, candidate: usize, step: usize) -> Result<LogEntry, String> {
     with_view(&shared, |v| model::dispatch_step(v, candidate, step))
@@ -139,6 +146,7 @@ fn main() {
             bootstrap,
             load_store,
             get_candidate_detail,
+            reveal_credential_secret,
             set_step_field,
             dispatch_step,
             get_dispatch_log,
