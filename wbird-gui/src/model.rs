@@ -283,6 +283,10 @@ pub struct QueryDto {
 pub struct AppInfo {
     pub version: &'static str,
     pub default_db: String,
+    /// The operating system this build runs on: "macos", "windows" or "linux".
+    pub os: &'static str,
+    /// "native" when the OS backdrop was really applied to the window, otherwise "none".
+    pub backdrop: &'static str,
 }
 
 /// Loads a store and builds the live view. Never panics: a missing or unreadable store, a bad

@@ -103,6 +103,39 @@ pub struct Progress {
     pub started_ms: std::sync::atomic::AtomicU64,
 }
 
+/// How often a running command reports its progress to the window.
+pub const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+
+/// One message about a running fired command, pushed to the window over a Tauri channel. Nothing polls:
+/// the backend sends `Started` once the real process exists, then a `Tick` each interval until it ends.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "event", content = "data", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum FireEvent {
+    Started { pid: u32, elapsed_ms: u64 },
+    Tick { pid: u32, elapsed_ms: u64 },
+}
+
+/// Reports a running command's progress through `emit`, until `done` is set. Nothing is emitted before
+/// the process has a pid, so the first message always carries the real one. Each later message is a `Tick`.
+pub fn stream_progress(progress: &Progress, done: &AtomicBool, interval: Duration, mut emit: impl FnMut(FireEvent)) {
+    let mut announced = false;
+    loop {
+        if progress.running.load(Ordering::SeqCst) {
+            let pid = progress.pid.load(Ordering::SeqCst);
+            if pid != 0 {
+                let started = progress.started_ms.load(Ordering::SeqCst);
+                let elapsed_ms = now_ms().saturating_sub(started);
+                emit(if announced { FireEvent::Tick { pid, elapsed_ms } } else { FireEvent::Started { pid, elapsed_ms } });
+                announced = true;
+            }
+        }
+        if done.load(Ordering::SeqCst) {
+            break;
+        }
+        thread::sleep(interval);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Exit {
     Code(i32),
@@ -1259,6 +1292,53 @@ mod gate_tests {
         let r = run(&argv, &progress, Duration::from_millis(400));
         assert_eq!(r.exit, Exit::TimedOut);
         assert!(started.elapsed() < Duration::from_secs(10), "the child must be killed, not waited on");
+    }
+
+    #[test]
+    fn the_progress_stream_announces_the_real_pid_first_and_then_ticks_until_the_run_ends() {
+        let progress = std::sync::Arc::new(Progress::default());
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        let argv: Vec<String> = ["sleep", "0.6"].iter().map(|s| s.to_string()).collect();
+        let runner = {
+            let (progress, done) = (progress.clone(), done.clone());
+            std::thread::spawn(move || {
+                let result = run(&argv, &progress, Duration::from_secs(20));
+                done.store(true, Ordering::SeqCst);
+                result
+            })
+        };
+        let mut events = Vec::new();
+        stream_progress(&progress, &done, Duration::from_millis(30), |e| events.push(e));
+        let result = runner.join().unwrap();
+
+        let pid = result.pid.expect("the child started");
+        assert_eq!(result.exit, Exit::Code(0));
+        assert!(events.len() >= 3, "a 0.6s run at 30ms intervals reports several times: {events:?}");
+        match &events[0] {
+            FireEvent::Started { pid: first, .. } => assert_eq!(*first, pid, "the first message names the real pid"),
+            other => panic!("the first message must announce the process, got {other:?}"),
+        }
+        for e in &events[1..] {
+            match e {
+                FireEvent::Tick { pid: p, .. } => assert_eq!(*p, pid),
+                other => panic!("every later message is a tick, got {other:?}"),
+            }
+        }
+        let times: Vec<u64> = events
+            .iter()
+            .map(|e| match e {
+                FireEvent::Started { elapsed_ms, .. } | FireEvent::Tick { elapsed_ms, .. } => *elapsed_ms,
+            })
+            .collect();
+        assert!(times.windows(2).all(|w| w[0] <= w[1]), "elapsed time only grows: {times:?}");
+    }
+
+    #[test]
+    fn a_progress_message_has_the_camel_case_shape_the_window_reads() {
+        let started = serde_json::to_string(&FireEvent::Started { pid: 42, elapsed_ms: 7 }).unwrap();
+        assert_eq!(started, r#"{"event":"started","data":{"pid":42,"elapsedMs":7}}"#);
+        let tick = serde_json::to_string(&FireEvent::Tick { pid: 42, elapsed_ms: 9 }).unwrap();
+        assert_eq!(tick, r#"{"event":"tick","data":{"pid":42,"elapsedMs":9}}"#);
     }
 
     #[test]

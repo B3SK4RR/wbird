@@ -4,6 +4,7 @@
 import { esc, num, pad2, plural } from "../util.js";
 import { emptyPanel } from "./common.js";
 import { chainLoadingSkeleton } from "./skeleton.js";
+import { actionBarHtml } from "./actionbar.js";
 
 function node(label, sub, i, kind) {
   return `
@@ -57,6 +58,7 @@ export function render(ctx) {
 
   const summary = session.candidates[detail.index];
   const shared = session.choke_points;
+  const bar = actionBarHtml(ctx);
   const sharedBody = session.candidates.length < 2
     ? `<p class="overlap-note">Only one candidate is loaded, so there is nothing to compare against.</p>`
     : shared.length === 0
@@ -65,7 +67,7 @@ export function render(ctx) {
 
   return `
     <div class="chain-layout">
-      <section class="panel" style="display:flex;flex-direction:column;min-height:0;overflow:hidden">
+      <section class="panel chain-main${bar ? " has-bar" : ""}" style="display:flex;flex-direction:column;min-height:0;overflow:hidden">
         <div class="panel-head">
           <div class="detail-title">
             <h2>candidate #${pad2(detail.index + 1)}</h2>
@@ -77,6 +79,7 @@ export function render(ctx) {
         <div class="timeline-scroll">
           <div class="timeline">${rows.join("")}</div>
         </div>
+        ${bar}
       </section>
       <div class="side-stack">
         <section class="panel">
