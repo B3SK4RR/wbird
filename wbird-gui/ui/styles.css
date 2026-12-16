@@ -461,6 +461,55 @@ td.dim { color: var(--text-2); }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 .toast.err { border-color: rgba(255, 107, 122, 0.5); }
 
+/* ---------- Command palette ---------- */
+
+.palette-layer {
+  position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-start; justify-content: center;
+  padding-top: 14vh; background: rgba(3, 5, 8, 0.56); backdrop-filter: blur(3px);
+  animation: fade-in 160ms var(--ease);
+}
+.palette-layer[hidden] { display: none; }
+.palette {
+  width: min(620px, calc(100vw - 48px)); max-height: 62vh; display: flex; flex-direction: column; overflow: hidden;
+  background: linear-gradient(180deg, var(--bg-3), var(--bg-1)); border: 1px solid var(--line-strong); border-radius: 13px;
+  box-shadow: var(--inset-hi), 0 40px 90px -24px rgba(0, 0, 0, 0.95), var(--accent-glow);
+  animation: palette-in 200ms var(--ease) both;
+}
+@keyframes palette-in { from { opacity: 0; transform: translateY(-6px) scale(0.985); } to { opacity: 1; transform: none; } }
+.palette-field { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.palette-prompt { font-family: var(--font-mono); font-size: 15px; color: var(--accent); }
+.palette-input {
+  flex: 1; min-width: 0; appearance: none; border: 0; outline: none; background: transparent;
+  font-family: var(--font-mono); font-size: 14px; color: var(--text); user-select: text;
+}
+.palette-input::placeholder { color: var(--text-3); }
+.palette-input:focus { outline: none; }
+.palette-kbd, .palette-foot kbd {
+  font-family: var(--font-mono); font-size: 10.5px; line-height: 1; padding: 3px 6px; border-radius: 5px;
+  color: var(--text-2); background: var(--bg-0); border: 1px solid var(--line-strong); box-shadow: 0 1px 0 rgba(0, 0, 0, 0.5);
+}
+.palette-list { list-style: none; margin: 0; padding: 6px; overflow: auto; min-height: 0; scrollbar-width: thin; scrollbar-color: var(--bg-4) transparent; }
+.pal-item {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px;
+  padding: 8px 11px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; color: var(--text);
+  font-size: 13px;
+}
+.pal-item.active { background: linear-gradient(90deg, var(--accent-soft), rgba(57, 230, 194, 0.02) 75%); border-color: var(--accent-line); }
+.pal-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pal-label mark { background: none; color: var(--accent-strong); font-weight: 600; }
+.pal-hint { font-family: var(--font-mono); font-size: 11px; color: var(--text-3); white-space: nowrap; }
+.pal-group {
+  font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-3);
+  min-width: 78px; text-align: right; white-space: nowrap;
+}
+.palette-empty { margin: 0; padding: 18px; color: var(--text-2); font-size: 12.5px; text-align: center; }
+.palette-foot {
+  display: flex; align-items: center; gap: 14px; padding: 9px 14px; border-top: 1px solid var(--line);
+  font-family: var(--font-mono); font-size: 10.5px; color: var(--text-3); background: var(--bg-0);
+}
+.palette-foot span { display: inline-flex; align-items: center; gap: 4px; }
+.palette-foot-spacer { flex: 1; }
+
 /* ---------- About dialog ---------- */
 
 dialog.about { border: 0; padding: 0; background: transparent; color: var(--text); }
