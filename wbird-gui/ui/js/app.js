@@ -12,6 +12,8 @@ import * as engagementsView from "./views/engagements.js";
 import { openStoreForm } from "./views/common.js";
 import { applyTabSelection } from "./tabs.js";
 import { createPalette } from "./palette/palette.js";
+import { PRESETS } from "./motion/spring.js";
+import { springElement, stopMotion } from "./motion/dom.js";
 
 const TABS = ["candidates", "chain", "facts", "dispatch", "engagements"];
 const TAB_LABEL = {
@@ -291,6 +293,8 @@ function renderChrome() {
   chipDot.classList.toggle("off", !eng && !b?.legacy);
 
   applyTabSelection(document.querySelectorAll(".tab"), state.tab);
+  // The pill is placed at once on first render. Later moves are sprung in setTab.
+  if (indicatorAt === null) placeIndicator(state.tab);
 
   const store = $("#statusStore");
   store.innerHTML = b ? `store <b>${esc(shortPath(b.store.path))}</b>` : "store";
@@ -374,7 +378,7 @@ function fatalCard(message) {
     </div>`;
 }
 
-function renderView() {
+function renderViewInner() {
   const el = viewEl();
   const b = state.boot;
 
@@ -432,9 +436,165 @@ function renderView() {
   }
 }
 
+function renderView() {
+  renderViewInner();
+  animateFirePanel();
+}
+
 function renderAll() {
   renderChrome();
   renderView();
+}
+
+// ---------- motion: the tab indicator, the view, and the fire panel ----------
+
+/** Where the tab pill is now, in pixels from the tab bar's left edge. Null until first placed. */
+let indicatorAt = null;
+
+function tabIndicatorEl() {
+  return document.querySelector(".tab-indicator");
+}
+
+function paintIndicator(rect) {
+  const el = tabIndicatorEl();
+  if (!el) return;
+  indicatorAt = rect;
+  el.style.transform = `translateX(${rect.left}px)`;
+  el.style.width = `${rect.width}px`;
+}
+
+function tabRect(name) {
+  const tab = document.querySelector(`.tab[data-tab="${name}"]`);
+  return tab ? { left: tab.offsetLeft, width: tab.offsetWidth } : null;
+}
+
+/** Puts the pill on a tab at once. Used for the first placement and on resize. */
+function placeIndicator(name) {
+  const el = tabIndicatorEl();
+  const rect = tabRect(name);
+  if (!el || !rect) return;
+  stopMotion(el);
+  paintIndicator(rect);
+}
+
+/** Springs the pill from wherever it is now to the named tab. */
+function moveIndicator(name) {
+  const el = tabIndicatorEl();
+  const to = tabRect(name);
+  if (!el || !to) return;
+  const from = indicatorAt ?? to;
+  springElement(el, {
+    from: 0,
+    to: 1,
+    config: PRESETS.settle,
+    apply: (node, p) => {
+      const rect = {
+        left: from.left + (to.left - from.left) * p,
+        width: from.width + (to.width - from.width) * p,
+      };
+      node.style.transform = `translateX(${rect.left}px)`;
+      node.style.width = `${rect.width}px`;
+      indicatorAt = rect;
+    },
+  });
+}
+
+window.addEventListener("resize", () => placeIndicator(state.tab));
+
+/** Enters the view by spring when the tab changes. The view element itself moves, not its children. */
+function enterView() {
+  const el = viewEl();
+  springElement(el, {
+    from: 0,
+    to: 1,
+    config: PRESETS.settle,
+    apply: (node, p) => {
+      node.style.opacity = String(Math.min(1, p));
+      node.style.transform = `translateY(${(1 - p) * 8}px)`;
+    },
+    onDone: () => {
+      el.style.opacity = "";
+      el.style.transform = "";
+    },
+  });
+}
+
+/** How each fire phase enters: a settle, a bounce on success, and a shake on failure. */
+const FIRE_ENTER = {
+  armed: "settle",
+  running: "settle",
+  refused: "settle",
+  ok: "bouncy",
+  failed: "shake",
+};
+let lastFireKey = null;
+
+/**
+ * Animates the fire panel when its phase changes. Keyed on candidate, step and phase, so a re-render
+ * with the same phase (a sort, a tooltip, the expiry tick) does not replay the entrance.
+ */
+function animateFirePanel() {
+  const f = state.fire;
+  if (!f) {
+    lastFireKey = null;
+    return;
+  }
+  const key = `${f.candidate}:${f.step}:${f.phase}:${f.ok ?? ""}`;
+  if (key === lastFireKey) return;
+  lastFireKey = key;
+  const el = document.querySelector("[data-fire-state]");
+  if (!el) return;
+
+  const phaseKey = f.phase === "done" ? (f.ok ? "ok" : "failed") : f.phase;
+  const kind = FIRE_ENTER[phaseKey] ?? "settle";
+  const config = PRESETS[kind === "shake" ? "shake" : kind === "bouncy" ? "bouncy" : "settle"];
+
+  if (kind === "shake") {
+    // Starts displaced and springs back through zero, so the panel rocks side to side and settles.
+    springElement(el, {
+      from: 1,
+      to: 0,
+      config,
+      apply: (node, p) => {
+        node.style.transform = `translateX(${p * 10}px)`;
+      },
+      onDone: () => {
+        el.style.transform = "";
+      },
+    });
+    return;
+  }
+
+  springElement(el, {
+    from: 0,
+    to: 1,
+    config,
+    apply: (node, p) => {
+      node.style.opacity = String(Math.min(1, Math.max(0, p)));
+      node.style.transform = kind === "bouncy" ? `scale(${0.96 + 0.04 * p})` : `translateY(${(1 - p) * 6}px)`;
+    },
+    onDone: () => {
+      el.style.opacity = "";
+      el.style.transform = "";
+    },
+  });
+
+  if (phaseKey === "ok") {
+    const mark = el.querySelector(".verdict-mark");
+    if (mark) {
+      springElement(mark, {
+        from: 0.4,
+        to: 1,
+        config: PRESETS.bouncy,
+        apply: (node, p) => {
+          node.style.transform = `scale(${p})`;
+        },
+        onDone: () => {
+          mark.style.transform = "";
+        },
+      });
+    }
+  }
 }
 
 /** The context every view receives: current state plus the helpers it may call. */
@@ -841,6 +1001,8 @@ function setTab(name) {
   // The tab bar is updated first, from state, so no render below can leave a stale selection.
   applyTabSelection(document.querySelectorAll(".tab"), state.tab);
   renderAll();
+  moveIndicator(name);
+  enterView();
   const needsDetail = (name === "chain" || name === "candidates") && state.boot?.session?.candidates.length;
   if (needsDetail && !state.details.has(state.selected)) {
     ensureDetail(state.selected).then(renderAll);

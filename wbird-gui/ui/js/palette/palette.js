@@ -5,6 +5,8 @@
 
 import { filterCommands } from "./fuzzy.js";
 import { esc } from "../util.js";
+import { PRESETS } from "../motion/spring.js";
+import { springElement } from "../motion/dom.js";
 
 /** Label HTML with the matched characters wrapped in <mark>. */
 function highlight(label, indices) {
@@ -26,10 +28,25 @@ export function createPalette({ root, getCommands, onRun }) {
   const list = root.querySelector("#paletteList");
   const empty = root.querySelector("#paletteEmpty");
 
+  const panel = root.querySelector(".palette");
   let results = [];
   let active = 0;
   let open = false;
   let returnFocus = null;
+  // How far open the palette is, 0 (closed) to 1 (open). The spring drives it; paint() shows it.
+  let level = 0;
+
+  function paint(p) {
+    level = p;
+    root.style.opacity = String(p);
+    panel.style.opacity = String(Math.min(1, Math.max(0, p)));
+    panel.style.transform = `translateY(${(1 - p) * -8}px) scale(${0.97 + 0.03 * p})`;
+  }
+
+  /** Springs the palette's level to `target`. A new call replaces one still running. */
+  function animateTo(target, onDone) {
+    springElement(root, { from: level, to: target, config: PRESETS.settle, apply: (_, p) => paint(p), onDone });
+  }
 
   function render() {
     results = filterCommands(getCommands(), input.value);
@@ -63,10 +80,13 @@ export function createPalette({ root, getCommands, onRun }) {
   function close() {
     if (!open) return;
     open = false;
-    root.hidden = true;
     const back = returnFocus;
     returnFocus = null;
     if (back && typeof back.focus === "function" && document.contains(back)) back.focus({ preventScroll: true });
+    // The layer stays in the layout until the spring has closed it, so the exit is visible.
+    animateTo(0, () => {
+      if (!open) root.hidden = true;
+    });
   }
 
   function run(index) {
@@ -85,6 +105,7 @@ export function createPalette({ root, getCommands, onRun }) {
     active = 0;
     render();
     input.focus();
+    animateTo(1);
   }
 
   function toggle() {
@@ -131,5 +152,6 @@ export function createPalette({ root, getCommands, onRun }) {
     if (event.target === root) close();
   });
 
+  paint(0);
   return { show, close, toggle, isOpen: () => open, refresh: () => open && render() };
 }
