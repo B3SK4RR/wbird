@@ -14,6 +14,7 @@ import { applyTabSelection } from "./tabs.js";
 import { createPalette } from "./palette/palette.js";
 import { PRESETS } from "./motion/spring.js";
 import { springElement, stopMotion } from "./motion/dom.js";
+import { captureRects, playFlip } from "./motion/flip.js";
 
 const TABS = ["candidates", "chain", "facts", "dispatch", "engagements"];
 const TAB_LABEL = {
@@ -436,8 +437,22 @@ function renderViewInner() {
   }
 }
 
+/**
+ * Re-renders the view. When the candidate list is on screen, its rows are measured before the render
+ * and animated to their new places after it (FLIP), and the list keeps its scroll position.
+ */
 function renderView() {
+  const oldList = document.querySelector(".cand-list");
+  const before = oldList ? captureRects(oldList) : null;
+  const scroll = oldList ? oldList.scrollTop : 0;
+
   renderViewInner();
+
+  const list = document.querySelector(".cand-list");
+  if (list && before) {
+    list.scrollTop = scroll;
+    playFlip(list, before);
+  }
   animateFirePanel();
 }
 
