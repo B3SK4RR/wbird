@@ -66,7 +66,15 @@ fn default_objective(facts: &graph::FactSet) -> (Option<String>, Option<String>)
                 .credentials
                 .first()
                 .and_then(|c| hosts.get(&c.target_id).map(|h| format!("cred:{}:{}:{}", h, c.principal, c.secret)))
-        });
+        })
+        // No real win recorded yet (no credential, no access-level fact) — common for a
+        // recon-only hunt that only found open services, or found nothing at all. Rather than
+        // leaving the operator with no objective and therefore no candidates whatsoever,
+        // fall back to the graph's own hypothetical "stabilized access" node for the first
+        // target. model::add_hypothetical_edges adds that node, and a phishing-based route
+        // into it, unconditionally for every target — even one with zero discovered services —
+        // so a path always exists and wbird has something real to propose.
+        .or_else(|| facts.targets.first().map(|t| format!("hypothetical:access:{}", t.host)));
     (from, to)
 }
 
@@ -87,7 +95,7 @@ fn run_demo(db_path: &str) {
     let g = graph::FactGraph::from_facts(&facts);
     let (from, to) = default_objective(&facts);
     let (Some(from), Some(to)) = (from, to) else {
-        println!("no objective fact (credential/access-level) to chain toward yet — nothing to demo");
+        println!("no target recorded in the fact store yet — nothing to demo");
         return;
     };
 
@@ -138,8 +146,11 @@ fn run_interactive(db_path: &str, from_override: Option<String>, to_override: Op
 
     let mut app = App::new(candidates);
     app.status = match (&from, &to) {
+        (Some(f), Some(t)) if t.starts_with("hypothetical:") => {
+            format!("{f} -> {t}  ({front_count} on Pareto front) — no access/credential fact yet, proposing a route in")
+        }
         (Some(f), Some(t)) => format!("{f} -> {t}  ({front_count} on Pareto front)"),
-        _ => "no credential/access-level facts yet — nothing to chain toward; try / to query the graph".to_string(),
+        _ => "no target recorded yet — nothing to chain toward; try / to query the graph".to_string(),
     };
     let mut ui_state = UiState::default();
     let theme = Theme::by_name(theme_name);
@@ -264,5 +275,72 @@ fn main() {
     if let Err(e) = run_interactive(&args.db_path, args.from, args.to, &args.theme) {
         eprintln!("wbird: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod default_objective_tests {
+    use super::default_objective;
+    use crate::graph::{AccessLevel, Credential, FactSet, Target};
+
+    /// The actual bug this closes: a recon-only hunt (open services found, but no credential
+    /// or access-level fact yet — the common case right after a fresh Amban run) used to leave
+    /// `to` as `None`, so wbird showed no objective and therefore no candidates at all, even
+    /// though the graph (see model::add_hypothetical_edges, exercised by
+    /// graph::tests::bare_target_still_yields_real_backend_scored_candidates) can always chain
+    /// from a bare target through a hypothetical route. default_objective must now fall back to
+    /// that same hypothetical access node so the operator gets real candidates, not emptiness.
+    #[test]
+    fn falls_back_to_hypothetical_access_when_no_creds_or_access_facts() {
+        let mut f = FactSet::default();
+        f.targets.push(Target { id: 1, host: "10.10.11.99".into() });
+        let (from, to) = default_objective(&f);
+        assert_eq!(from, Some("target:10.10.11.99".to_string()));
+        assert_eq!(to, Some("hypothetical:access:10.10.11.99".to_string()));
+    }
+
+    /// A real access-level fact still wins outright — the fallback must never shadow an actual
+    /// recorded win.
+    #[test]
+    fn prefers_real_access_level_fact_over_hypothetical_fallback() {
+        let mut f = FactSet::default();
+        f.targets.push(Target { id: 1, host: "10.10.11.5".into() });
+        f.access_levels.push(AccessLevel {
+            target_id: 1,
+            principal: "admin".into(),
+            level: "user".into(),
+            port: Some(22),
+            proto: Some("tcp".into()),
+            service: Some("ssh".into()),
+        });
+        let (_, to) = default_objective(&f);
+        assert_eq!(to, Some("access:10.10.11.5:admin:user".to_string()));
+    }
+
+    /// A real credential fact still wins over the hypothetical fallback (just ranked below an
+    /// access-level fact, per the existing precedence).
+    #[test]
+    fn prefers_real_credential_fact_over_hypothetical_fallback() {
+        let mut f = FactSet::default();
+        f.targets.push(Target { id: 1, host: "10.10.11.5".into() });
+        f.credentials.push(Credential {
+            target_id: 1,
+            principal: "admin".into(),
+            secret: "hunter2".into(),
+            kind: "password".into(),
+            port: Some(22),
+            proto: Some("tcp".into()),
+            service: Some("ssh".into()),
+        });
+        let (_, to) = default_objective(&f);
+        assert_eq!(to, Some("cred:10.10.11.5:admin:hunter2".to_string()));
+    }
+
+    /// A genuinely empty fact store (no target recorded at all) must still resolve to
+    /// (None, None) — there is really nothing to chain toward, not even a hypothetical.
+    #[test]
+    fn empty_fact_store_yields_no_objective() {
+        let f = FactSet::default();
+        assert_eq!(default_objective(&f), (None, None));
     }
 }
