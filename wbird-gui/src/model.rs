@@ -619,6 +619,8 @@ pub fn dispatch_step(view: &mut Loaded, audit_path: &std::path::Path, candidate:
         .ok_or_else(|| "dispatch did not record an outcome".to_string())?;
     let ok = !dispatched.outcome.starts_with("error:");
     let gate = fire::evaluate(view, candidate, step, false).dto;
+    // The built command line carries the step's typed secrets, so it is masked like every fire record.
+    let secrets = fire::secrets_for(view, Some((candidate, step)));
     let mut e = LogEntry::new(if ok { "built" } else { "error" }, fire::now_ms());
     e.engagement_id = view.engagement_id;
     e.candidate = Some(candidate);
@@ -627,8 +629,12 @@ pub fn dispatch_step(view: &mut Loaded, audit_path: &std::path::Path, candidate:
     e.hosts = gate.hosts;
     e.authorized = gate.fire_offered;
     e.ok = ok;
-    e.command = if ok { dispatched.outcome.clone() } else { String::new() };
-    e.outcome = if ok { "command line built; nothing was executed".into() } else { dispatched.outcome };
+    e.command = if ok { fire::mask_secrets(&secrets, &dispatched.outcome) } else { String::new() };
+    e.outcome = if ok {
+        "command line built; nothing was executed".into()
+    } else {
+        fire::mask_secrets(&secrets, &dispatched.outcome)
+    };
     audit::append(audit_path, &e)?;
     Ok(e)
 }
