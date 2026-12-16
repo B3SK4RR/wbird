@@ -287,10 +287,11 @@ button, input, select { font: inherit; color: inherit; }
 
 .cand-list { overflow: auto; min-height: 0; padding: 6px; display: flex; flex-direction: column; gap: 3px; scrollbar-width: thin; scrollbar-color: var(--bg-4) transparent; }
 
+/* No keyframe entrance here: a row's position is driven by the FLIP spring (motion/flip.js), and a
+ * fill-mode keyframe would hold its transform and block that motion. */
 .cand-row {
   appearance: none; text-align: left; cursor: pointer; width: 100%; background: transparent; border: 1px solid transparent;
   border-radius: 8px; padding: 9px 10px 9px 8px; position: relative;
-  animation: rise 320ms var(--ease) both; animation-delay: calc(var(--i, 0) * 18ms);
   transition: background-color 140ms var(--ease), border-color 140ms var(--ease);
 }
 .cand-row:hover { background: rgba(255, 255, 255, 0.025); }

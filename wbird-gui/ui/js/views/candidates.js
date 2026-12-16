@@ -80,13 +80,21 @@ function assumedBanner(session) {
     </div>`;
 }
 
-function row(c, i, maxCost, maxRisk, minCost, selected) {
+/** A row's identity: its chain. The same chain keeps its identity across sorts and regenerations. */
+function rowKey(c, seen) {
+  const base = `${c.chain.join(">")}|${c.abilities.join(">")}`;
+  const n = (seen.get(base) ?? 0) + 1;
+  seen.set(base, n);
+  return n === 1 ? base : `${base}#${n}`;
+}
+
+function row(c, i, maxCost, maxRisk, minCost, selected, key) {
   const cheapest = c.total_cost === minCost;
   const risky = maxRisk > 0 && c.total_detection_risk / maxRisk >= 0.75;
   const headline = c.techniques.length ? c.techniques.join(" → ") : "(no techniques)";
   return `
     <button class="cand-row" type="button" role="option" aria-selected="${selected ? "true" : "false"}"
-      data-action="select" data-index="${c.index}" style="--i:${Math.min(i, 14)}">
+      data-action="select" data-index="${c.index}" data-key="${esc(key)}">
       <span class="idx">
         <span class="pareto-mark"${c.pareto ? ' title="On the Pareto front"' : ' style="opacity:0" aria-hidden="true"'}>◆</span>
         #${pad2(c.index + 1)}
@@ -115,7 +123,8 @@ function listPanel(ctx, shown) {
     const msg = all.length === 0 ? "Nothing to rank yet. See the reason in the detail pane." : "No candidate matches the Pareto filter.";
     body = `<p class="muted" style="padding:14px 10px">${esc(msg)}</p>`;
   } else {
-    body = shown.map((c, i) => row(c, i, maxCost, maxRisk, minCost, c.index === state.selected)).join("");
+    const seen = new Map();
+    body = shown.map((c, i) => row(c, i, maxCost, maxRisk, minCost, c.index === state.selected, rowKey(c, seen))).join("");
   }
   return `
     <div class="panel list-panel">
