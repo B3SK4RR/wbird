@@ -205,8 +205,18 @@ ensure_rust
 run_step "building wbird (release)" cargo build --release
 # shellcheck disable=SC2086
 run_step "installing to /usr/local/bin/wbird" $SUDO install -m 0755 target/release/wbird /usr/local/bin/wbird
+# The workspace also builds the native GUI (wbird-gui). It's a nice-to-have on
+# top of the TUI, so a missing binary is a note, not a failed install.
+if [ -f target/release/wbird-gui ]; then
+  run_step "installing to /usr/local/bin/wbird-gui" $SUDO install -m 0755 target/release/wbird-gui /usr/local/bin/wbird-gui
+else
+  echo "note: wbird-gui wasn't built on this box (no target/release/wbird-gui) - only the plain wbird TUI is installed"
+fi
 ensure_on_path /usr/local/bin
 echo "installed: $(command -v wbird || echo /usr/local/bin/wbird)"
+if [ -x /usr/local/bin/wbird-gui ]; then
+  echo "installed: $(command -v wbird-gui || echo /usr/local/bin/wbird-gui)  (native GUI - needs a display to actually launch)"
+fi
 
 if [ "$RUSTUP_JUST_BOOTSTRAPPED" = "1" ]; then
   echo
