@@ -15,6 +15,7 @@ import { createPalette } from "./palette/palette.js";
 import { PRESETS } from "./motion/spring.js";
 import { springElement, stopMotion } from "./motion/dom.js";
 import { captureRects, playFlip } from "./motion/flip.js";
+import { flourish, wirePressFeedback } from "./motion/feedback.js";
 
 const TABS = ["candidates", "chain", "facts", "dispatch", "engagements"];
 const TAB_LABEL = {
@@ -686,8 +687,10 @@ const actions = {
       if (state.fire?.phase === "armed") await disarm();
       toast(`Saved ${field} on step ${step + 1}`);
       renderAll();
+      flourish(document.querySelector(`[data-step="${step}"] [data-action="save-field"][data-field="${CSS.escape(field)}"]`), "ok", "Saved");
     } catch (err) {
       toast(String(err), "err");
+      flourish(el, "err");
     }
   },
 
@@ -856,6 +859,9 @@ async function regenerate() {
     from: from || null,
     to: to || null,
   });
+  const button = document.querySelector('[data-action="regenerate"]');
+  if (state.fatal) flourish(button, "err");
+  else flourish(button, "ok", "Regenerated");
   toast("Candidates regenerated");
 }
 
@@ -870,13 +876,17 @@ async function switchEngagementTo(id) {
 
 /** Builds one step's command line through the backend. Nothing is executed. */
 async function buildStep(step) {
+  const button = () => document.querySelector(`[data-step="${step}"] [data-action="dispatch"]`);
   try {
     const entry = await invoke("dispatch_step", { candidate: state.selected, step });
     state.log = await loadLog();
     toast(entry.ok ? "Command line built. Nothing was executed." : "Dispatch reported an error", entry.ok ? "ok" : "err");
     renderAll();
+    if (entry.ok) flourish(button(), "ok", "Built");
+    else flourish(button(), "err");
   } catch (err) {
     toast(String(err), "err");
+    flourish(button(), "err");
   }
 }
 
@@ -898,6 +908,8 @@ async function armStep(step) {
     toast(String(err), "err");
   }
   renderAll();
+  if (state.fire?.phase === "armed") flourish(document.querySelector('[data-action="fire-confirm"]'), "ok");
+  else if (state.fire?.phase === "refused") flourish(document.querySelector('[data-fire-state="refused"]'), "err");
 }
 
 // ---------- command palette ----------
@@ -1036,6 +1048,7 @@ document.addEventListener("change", (event) => {
     case "sort":
       state.sort = el.value;
       renderView();
+      flourish(document.querySelector("#sortSel"), "ok");
       break;
     case "pareto":
       state.paretoOnly = el.checked;
@@ -1123,6 +1136,7 @@ document.addEventListener("keydown", async (event) => {
 });
 
 $("#engagementChip").addEventListener("click", () => setTab("engagements"));
+wirePressFeedback();
 $("#aboutBtn").addEventListener("click", () => $("#aboutDialog").showModal());
 $("#aboutClose").addEventListener("click", () => $("#aboutDialog").close());
 

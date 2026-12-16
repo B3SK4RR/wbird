@@ -14,6 +14,8 @@ export const PRESETS = {
   bouncy: { stiffness: 260, damping: 14, mass: 1 },
   // Heavily underdamped and stiff: oscillates around zero for a moment. Used for a failure shake.
   shake: { stiffness: 420, damping: 12, mass: 1 },
+  // Stiff and nearly critical: a control's press-in and release. Settles in about 150 ms.
+  snappy: { stiffness: 380, damping: 32, mass: 1 },
 };
 
 const DEFAULTS = { ...PRESETS.settle, restDelta: 0.001, restSpeed: 0.01 };
