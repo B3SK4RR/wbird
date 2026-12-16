@@ -23,7 +23,7 @@ use wbird::backends;
 use wbird::host_authorized_now;
 
 use crate::audit::{self, LogEntry};
-use crate::model::Loaded;
+use crate::model::{Loaded, MASKED_SECRET};
 
 /// Longest a fired command may run before it is killed.
 pub const FIRE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -34,8 +34,10 @@ pub const CAPTURE_CAP: usize = 64 * 1024;
 /// The wording the UI shows for a host that is not authorized. Kept stable on purpose.
 pub const NOT_AUTHORIZED: &str = "not authorized for live execution — showing command only";
 
-/// Parameters whose value names a host the command will reach.
-const HOST_PARAMS: [&str; 4] = ["rhosts", "rhost", "target", "host"];
+/// Parameters whose value names a host the command will reach. Every backend's parameter list was
+/// checked against this: `dc` is the bloodhound domain controller, a real target. The attacker-side
+/// parameters (`lhost`, `lport`, `proxy_host`, `gophish_host`, `url`) are infrastructure, not targets.
+const HOST_PARAMS: [&str; 5] = ["rhosts", "rhost", "target", "host", "dc"];
 /// Graph node id prefixes that carry a host after the prefix (`service:<host>:<port>:<proto>`).
 const NODE_PREFIXES: [&str; 6] = ["target:", "service:", "cred:", "access:", "hypothetical:foothold:", "hypothetical:access:"];
 
@@ -86,6 +88,9 @@ pub struct Plan {
     pub engagement_id: Option<i64>,
     /// The step's destination node, used by "chain further" after a successful run.
     pub to_node: String,
+    /// The credential values to mask in every audit record of this run. Captured at confirm, so
+    /// `finish` masks even when the view was reloaded in between. Never used to build the argv.
+    pub secrets: Vec<String>,
 }
 
 /// Live progress of the one running command, so the UI can show the real pid and state.
@@ -276,6 +281,33 @@ fn refusal(detail: &str) -> String {
     format!("{NOT_AUTHORIZED} ({detail})")
 }
 
+/// Step parameters whose value is a credential that the command line carries.
+const SECRET_PARAMS: [&str; 3] = ["password", "hash", "api_key"];
+
+/// Every credential value that must not reach the audit log: each secret the store holds for this
+/// engagement, plus the secret-bearing parameters of the given step. The second part covers a
+/// password the operator typed that is not a stored credential. `step` is `None` when there is no
+/// step (a refusal with nothing armed), which leaves only the stored secrets.
+pub fn secrets_for(view: &Loaded, step: Option<(usize, usize)>) -> Vec<String> {
+    let mut out: Vec<String> = view.facts.credentials.iter().map(|c| c.secret.clone()).collect();
+    if let Some((candidate, index)) = step {
+        if let Some(st) = view.app.candidates.get(candidate).and_then(|c| c.steps.get(index)) {
+            out.extend(SECRET_PARAMS.iter().filter_map(|key| st.params.get(key).map(str::to_string)));
+        }
+    }
+    out
+}
+
+/// Replaces every occurrence of each secret in `text` with `MASKED_SECRET`. Empty secrets are skipped
+/// (an empty pattern would match everywhere). Longer secrets go first, so a short secret inside a
+/// longer one cannot leave the longer one's tail visible.
+pub fn mask_secrets(secrets: &[String], text: &str) -> String {
+    let mut ordered: Vec<&str> = secrets.iter().map(String::as_str).filter(|s| !s.is_empty()).collect();
+    ordered.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    ordered.dedup();
+    ordered.iter().fold(text.to_string(), |acc, s| acc.replace(s, MASKED_SECRET))
+}
+
 /// Evaluates one step against every gate. Pure apart from the fresh store read when `fresh` is set.
 /// Used for display (`fresh = false`), and again at arm and confirm time (`fresh = true`).
 pub fn evaluate(view: &Loaded, candidate: usize, step: usize, fresh: bool) -> Evaluation {
@@ -345,6 +377,7 @@ pub fn evaluate(view: &Loaded, candidate: usize, step: usize, fresh: bool) -> Ev
 }
 
 fn refuse_record(view: &Loaded, audit_path: &Path, candidate: Option<usize>, step: Option<usize>, ability: &str, dto: &GateDto) -> Result<(), String> {
+    let secrets = secrets_for(view, candidate.zip(step));
     let mut e = LogEntry::new("refused", now_ms());
     e.engagement_id = view.engagement_id;
     e.candidate = candidate;
@@ -352,8 +385,8 @@ fn refuse_record(view: &Loaded, audit_path: &Path, candidate: Option<usize>, ste
     e.ability = ability.to_string();
     e.hosts = dto.hosts.clone();
     e.authorized = false;
-    e.command = dto.command.clone().unwrap_or_default();
-    e.outcome = dto.reason.clone();
+    e.command = mask_secrets(&secrets, &dto.command.clone().unwrap_or_default());
+    e.outcome = mask_secrets(&secrets, &dto.reason);
     audit::append(audit_path, &e)
 }
 
@@ -417,6 +450,7 @@ pub fn confirm(view: &mut Loaded, audit_path: &Path, token: u64) -> Result<Plan,
     }
 
     let to_node = view.app.candidates[p.candidate].steps[p.step].to.clone();
+    let secrets = secrets_for(view, Some((p.candidate, p.step)));
     let mut started = LogEntry::new("started", now_ms());
     started.engagement_id = view.engagement_id;
     started.candidate = Some(p.candidate);
@@ -424,7 +458,7 @@ pub fn confirm(view: &mut Loaded, audit_path: &Path, token: u64) -> Result<Plan,
     started.ability = p.ability.clone();
     started.hosts = p.hosts.clone();
     started.authorized = true;
-    started.command = p.command.clone();
+    started.command = mask_secrets(&secrets, &p.command);
     started.outcome = "running: the audit record is written before the process starts".into();
     audit::append(audit_path, &started)?;
 
@@ -438,6 +472,7 @@ pub fn confirm(view: &mut Loaded, audit_path: &Path, token: u64) -> Result<Plan,
         generation: view.generation,
         engagement_id: view.engagement_id,
         to_node,
+        secrets,
     })
 }
 
@@ -532,16 +567,17 @@ pub fn finish(view: Option<&mut Loaded>, audit_path: &Path, plan: &Plan, run: &R
     e.ability = plan.ability.clone();
     e.hosts = plan.hosts.clone();
     e.authorized = true;
-    e.command = plan.command.clone();
+    e.command = mask_secrets(&plan.secrets, &plan.command);
     e.ok = ok;
-    e.outcome = outcome_text(run, &plan.argv[0]);
+    e.outcome = mask_secrets(&plan.secrets, &outcome_text(run, &plan.argv[0]));
     e.exit_code = match run.exit {
         Exit::Code(c) => Some(c),
         _ => None,
     };
     e.pid = run.pid;
-    e.stdout = run.stdout.clone();
-    e.stderr = run.stderr.clone();
+    // A tool can echo back what it was given, so the captured output is masked too.
+    e.stdout = mask_secrets(&plan.secrets, &run.stdout);
+    e.stderr = mask_secrets(&plan.secrets, &run.stderr);
     audit::append(audit_path, &e)?;
 
     if let Some(v) = view {
@@ -859,6 +895,32 @@ mod gate_tests {
     }
 
     #[test]
+    fn a_bloodhound_dc_that_names_a_discovered_host_refuses_an_otherwise_authorized_step() {
+        // The node is the authorized host. The step is switched to bloodhound, and its `dc` (the
+        // domain controller the collector reaches) is what points at the discovered host.
+        let s = Scratch::new("dc-disc");
+        let db = store(&s);
+        let mut view = view_from(&db, Some(&format!("target:{AUTH}")), Some(&format!("hypothetical:access:{AUTH}")));
+        let c = metasploit_candidate(&view);
+        let st = step_index(&view, c);
+        set(&mut view, c, st, "ability", "bloodhound_rusthound_collect");
+        set(&mut view, c, st, "domain", "corp.local");
+        set(&mut view, c, st, "outdir", "/tmp/bh");
+        set(&mut view, c, st, "username", "");
+        set(&mut view, c, st, "password", "");
+
+        // Control: with dc on the authorized host, the same step arms.
+        set(&mut view, c, st, "dc", AUTH);
+        assert!(arm(&mut view, &s.audit(), c, st).unwrap().armed, "the control must arm, or the refusal below proves nothing");
+
+        set(&mut view, c, st, "dc", DISC);
+        let reply = arm(&mut view, &s.audit(), c, st).unwrap();
+        assert!(!reply.armed, "a dc on a discovered host must not arm");
+        assert!(reply.gate.reason.contains(DISC), "{}", reply.gate.reason);
+        assert!(reply.gate.reason.contains("discovered host"), "{}", reply.gate.reason);
+    }
+
+    #[test]
     fn a_param_that_names_an_unknown_host_is_refused() {
         let s = Scratch::new("param-unknown");
         let db = store(&s);
@@ -956,6 +1018,115 @@ mod gate_tests {
         // A reload is a new generation: the old success no longer authorizes a chain.
         view.generation += 1;
         assert!(model::chain_request(&view, c, st).is_err());
+    }
+
+    /// Adds one stored credential on the authorized host, as Amban would record it.
+    fn add_credential(db: &str, secret: &str) {
+        Connection::open(db)
+            .unwrap()
+            .execute("INSERT INTO credentials(target_id, principal, secret, kind, port, proto, service) VALUES (2, 'admin', ?1, 'password', 445, 'tcp', 'smb')", params![secret])
+            .unwrap();
+    }
+
+    /// Switches the metasploit step to netexec, aimed at `target` with `password` (a real operator edit).
+    fn netexec_on(view: &mut Loaded, c: usize, st: usize, target: &str, password: &str) {
+        set(view, c, st, "ability", "netexec_smb_auth_check");
+        set(view, c, st, "target", target);
+        set(view, c, st, "username", "admin");
+        set(view, c, st, "password", password);
+    }
+
+    /// Every audit record's text fields, plus the raw file on disk, must be free of `secret`.
+    fn assert_secret_absent_from_log(path: &Path, secret: &str) {
+        for rec in audit::read_all(path).unwrap() {
+            for field in [&rec.command, &rec.outcome, &rec.stdout, &rec.stderr] {
+                assert!(!field.contains(secret), "raw secret in a {} record: {field}", rec.kind);
+            }
+        }
+        let raw = std::fs::read_to_string(path).unwrap();
+        assert!(!raw.contains(secret), "raw secret written to the audit file: {raw}");
+    }
+
+    #[test]
+    fn a_stored_credential_is_masked_in_every_audit_record_of_a_fire() {
+        let s = Scratch::new("mask-fire");
+        let db = store(&s);
+        add_credential(&db, "Stored-Pass-7f3");
+        let mut view = view_from(&db, Some(&format!("target:{AUTH}")), Some(&format!("hypothetical:access:{AUTH}")));
+        let secret = view.facts.credentials[0].secret.clone();
+        assert_eq!(secret, "Stored-Pass-7f3");
+        let c = metasploit_candidate(&view);
+        let st = step_index(&view, c);
+
+        // A refused arm (discovered host, same password) is recorded masked too.
+        netexec_on(&mut view, c, st, DISC, &secret);
+        assert!(!arm(&mut view, &s.audit(), c, st).unwrap().armed);
+
+        netexec_on(&mut view, c, st, AUTH, &secret);
+        let token = arm(&mut view, &s.audit(), c, st).unwrap().token.expect("the authorized step arms");
+        let plan = confirm(&mut view, &s.audit(), token).unwrap();
+        assert!(plan.argv.iter().any(|a| a.contains(&secret)), "the executed argv keeps the real password; only the log is masked");
+
+        // A tool that echoes what it was given: a real child process prints the secret on both streams.
+        let script = format!("echo 'nxc got {secret}'; echo 'failed {secret}' 1>&2");
+        let echo: Vec<String> = vec!["sh".into(), "-c".into(), script];
+        let out = run(&echo, &Progress::default(), Duration::from_secs(20));
+        let fin = finish(Some(&mut view), &s.audit(), &plan, &out).unwrap();
+        assert_eq!(fin.kind, "finished");
+        assert!(fin.stdout.contains(MASKED_SECRET) && fin.stderr.contains(MASKED_SECRET), "{fin:?}");
+
+        assert_secret_absent_from_log(&s.audit(), &secret);
+        let kinds = audit_kinds(&s.audit());
+        assert_eq!(kinds, vec!["refused", "started", "finished"]);
+        let records = audit::read_all(&s.audit()).unwrap();
+        assert!(records.iter().all(|r| !r.command.is_empty() && r.command.contains(MASKED_SECRET)), "every record of this step carries the masked command");
+    }
+
+    #[test]
+    fn a_typed_password_that_is_not_a_stored_credential_is_masked_too() {
+        // Only the step's own password parameter carries this value: the store has no such credential.
+        let s = Scratch::new("mask-typed");
+        let db = store(&s);
+        let typed = "Typed-Only-Pw-41";
+        let mut view = view_from(&db, Some(&format!("target:{AUTH}")), Some(&format!("hypothetical:access:{AUTH}")));
+        assert!(view.facts.credentials.iter().all(|c| c.secret != typed));
+        let c = metasploit_candidate(&view);
+        let st = step_index(&view, c);
+        netexec_on(&mut view, c, st, AUTH, typed);
+        let token = arm(&mut view, &s.audit(), c, st).unwrap().token.unwrap();
+        let plan = confirm(&mut view, &s.audit(), token).unwrap();
+        let echo: Vec<String> = vec!["sh".into(), "-c".into(), format!("echo {typed}")];
+        finish(Some(&mut view), &s.audit(), &plan, &run(&echo, &Progress::default(), Duration::from_secs(20))).unwrap();
+
+        assert_secret_absent_from_log(&s.audit(), typed);
+        assert!(audit::read_all(&s.audit()).unwrap()[0].command.contains(MASKED_SECRET));
+    }
+
+    #[test]
+    fn a_built_command_line_is_masked_in_its_build_record() {
+        let s = Scratch::new("mask-build");
+        let db = store(&s);
+        add_credential(&db, "Built-Pass-22");
+        let mut view = view_from(&db, Some(&format!("target:{AUTH}")), Some(&format!("hypothetical:access:{AUTH}")));
+        let secret = view.facts.credentials[0].secret.clone();
+        let c = metasploit_candidate(&view);
+        let st = step_index(&view, c);
+        netexec_on(&mut view, c, st, AUTH, &secret);
+
+        let e = model::dispatch_step(&mut view, &s.audit(), c, st).unwrap();
+        assert_eq!(e.kind, "built", "{e:?}");
+        assert!(e.command.contains("nxc smb"), "{}", e.command);
+        assert!(e.command.contains(MASKED_SECRET) && !e.command.contains(&secret), "{}", e.command);
+        assert_secret_absent_from_log(&s.audit(), &secret);
+    }
+
+    #[test]
+    fn mask_secrets_hides_every_occurrence_longest_first_and_skips_empty_secrets() {
+        // "pass" inside "password1" must not leave "word1" behind, and an empty secret matches nothing.
+        let secrets = vec!["pass".to_string(), "password1".to_string(), String::new()];
+        assert_eq!(mask_secrets(&secrets, "x password1 y pass pass"), format!("x {m} y {m} {m}", m = MASKED_SECRET));
+        assert_eq!(mask_secrets(&[], "unchanged"), "unchanged");
+        assert_eq!(mask_secrets(&[String::new()], "unchanged"), "unchanged");
     }
 
     #[test]
