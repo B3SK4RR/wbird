@@ -91,6 +91,8 @@ pub struct Plan {
     /// The credential values to mask in every audit record of this run. Captured at confirm, so
     /// `finish` masks even when the view was reloaded in between. Never used to build the argv.
     pub secrets: Vec<String>,
+    /// The store file to write recognized facts into. Captured at confirm, like `secrets`.
+    pub db_path: String,
 }
 
 /// Live progress of the one running command, so the UI can show the real pid and state.
@@ -127,6 +129,18 @@ pub struct FiredOk {
     pub ability: String,
     pub to_node: String,
     pub to_label: String,
+    /// What the run's output was parsed into and written to the store. Empty when nothing was
+    /// recognized or written, in which case chaining assumes the step worked.
+    pub recorded: Vec<String>,
+}
+
+/// What `finish` reports back: the audit record of the run, the facts written from its output, and
+/// one plain-language sentence about what was recognized.
+#[derive(Clone, Debug)]
+pub struct Finished {
+    pub entry: LogEntry,
+    pub recorded: Vec<String>,
+    pub note: String,
 }
 
 pub fn now_ms() -> u64 {
@@ -473,6 +487,7 @@ pub fn confirm(view: &mut Loaded, audit_path: &Path, token: u64) -> Result<Plan,
         engagement_id: view.engagement_id,
         to_node,
         secrets,
+        db_path: view.db_path.clone(),
     })
 }
 
@@ -556,29 +571,65 @@ pub fn outcome_text(run: &RunResult, argv0: &str) -> String {
     }
 }
 
-/// Records the outcome of a run in the audit log. When it succeeded and the view is still the one
-/// the step was confirmed in, the step is marked as chainable.
-pub fn finish(view: Option<&mut Loaded>, audit_path: &Path, plan: &Plan, run: &RunResult) -> Result<LogEntry, String> {
+/// Records the outcome of a run in the audit log. A successful run is first parsed for the facts its
+/// output proves (see `wbird::writeback`). Each recognized fact is written to the store, and the
+/// write gets its own audit record. A step that succeeded is chainable from the same load. Its
+/// chain is grounded in the store when facts were recorded, and assumed otherwise.
+pub fn finish(view: Option<&mut Loaded>, audit_path: &Path, plan: &Plan, run: &RunResult) -> Result<Finished, String> {
     let ok = run.exit == Exit::Code(0);
-    let mut e = LogEntry::new(if ok { "finished" } else { "error" }, now_ms());
+    let at = now_ms();
+    let parsed = if ok { wbird::writeback::parse_output(&plan.ability, &plan.argv, &run.stdout) } else { None };
+    // The dumped hashes are secrets too: they are masked in every record of this run, as typed secrets are.
+    let mut masks = plan.secrets.clone();
+    if let Some(p) = &parsed {
+        masks.extend(p.secrets.iter().cloned());
+    }
+
+    let mut e = LogEntry::new(if ok { "finished" } else { "error" }, at);
     e.engagement_id = plan.engagement_id;
     e.candidate = Some(plan.candidate);
     e.step = Some(plan.step);
     e.ability = plan.ability.clone();
     e.hosts = plan.hosts.clone();
     e.authorized = true;
-    e.command = mask_secrets(&plan.secrets, &plan.command);
+    e.command = mask_secrets(&masks, &plan.command);
     e.ok = ok;
-    e.outcome = mask_secrets(&plan.secrets, &outcome_text(run, &plan.argv[0]));
     e.exit_code = match run.exit {
         Exit::Code(c) => Some(c),
         _ => None,
     };
     e.pid = run.pid;
     // A tool can echo back what it was given, so the captured output is masked too.
-    e.stdout = mask_secrets(&plan.secrets, &run.stdout);
-    e.stderr = mask_secrets(&plan.secrets, &run.stderr);
+    e.stdout = mask_secrets(&masks, &run.stdout);
+    e.stderr = mask_secrets(&masks, &run.stderr);
+
+    // The finished record is written before any store write, so the audit log reads in order. Its
+    // outcome says what is about to happen. The reply's note carries the final result.
+    let provisional = match &parsed {
+        Some(p) if ok && !p.facts.is_empty() => format!("recognized {} fact(s) in its output, writing them to the store", p.facts.len()),
+        _ => String::new(),
+    };
+    e.outcome = mask_secrets(&masks, &join_outcome(&outcome_text(run, &plan.argv[0]), &provisional));
     audit::append(audit_path, &e)?;
+
+    let (recorded, note) = if !ok {
+        (vec![], String::new())
+    } else {
+        match &parsed {
+            None => (vec![], "fired successfully; this backend has no output parser, so chaining assumes the step worked".to_string()),
+            Some(p) if p.facts.is_empty() => (
+                vec![],
+                format!("fired successfully; no new fact was recognized in its output ({}), so chaining assumes the step worked", p.note),
+            ),
+            Some(p) => match write_parsed(plan, audit_path, at, p, &masks)? {
+                Ok(written) => {
+                    let note = format!("recorded {} new fact(s) from its output in the store", written.len());
+                    (written, note)
+                }
+                Err(why) => (vec![], format!("fired successfully; the recognized fact could not be written to the store ({why}), so chaining assumes the step worked")),
+            },
+        }
+    };
 
     if let Some(v) = view {
         v.fired_ok = None;
@@ -590,10 +641,56 @@ pub fn finish(view: Option<&mut Loaded>, audit_path: &Path, plan: &Plan, run: &R
                 ability: plan.ability.clone(),
                 to_node: plan.to_node.clone(),
                 to_label: crate::model::label_for(v, &plan.to_node),
+                recorded: recorded.clone(),
             });
         }
     }
-    Ok(e)
+    Ok(Finished { entry: e, recorded, note })
+}
+
+/// Joins two clauses of an outcome with a semicolon, leaving out an empty one.
+fn join_outcome(first: &str, second: &str) -> String {
+    if second.is_empty() {
+        first.to_string()
+    } else {
+        format!("{first}; {second}")
+    }
+}
+
+/// Writes one run's parsed facts into the store, with its own audit record either way. The outer
+/// `Result` is an audit failure, which stops the caller. The inner one is a store refusal, which
+/// is reported and recorded as an error.
+fn write_parsed(plan: &Plan, audit_path: &Path, at: u64, parsed: &wbird::writeback::Parsed, masks: &[String]) -> Result<Result<Vec<String>, String>, String> {
+    let Some(engagement) = plan.engagement_id else {
+        let why = "this is a legacy store with no engagement".to_string();
+        append_fact_record(audit_path, plan, at, false, &why, masks)?;
+        return Ok(Err(why));
+    };
+    let evidence = format!("wbird live fire of {} at audit {at}, candidate {} step {}: {}", plan.ability, plan.candidate, plan.step, parsed.note);
+    match wbird::writeback::record_facts(&plan.db_path, engagement, &parsed.host, &plan.ability, &parsed.facts, &evidence, (now_ms() / 1000) as i64) {
+        Ok(written) => {
+            let outcome = format!("wrote {} row(s) to the store: {}", written.len(), written.join("; "));
+            append_fact_record(audit_path, plan, at, true, &outcome, masks)?;
+            Ok(Ok(written))
+        }
+        Err(why) => {
+            append_fact_record(audit_path, plan, at, false, &why, masks)?;
+            Ok(Err(why))
+        }
+    }
+}
+
+fn append_fact_record(audit_path: &Path, plan: &Plan, at: u64, ok: bool, outcome: &str, masks: &[String]) -> Result<(), String> {
+    let mut r = LogEntry::new(if ok { "recorded" } else { "error" }, now_ms().max(at));
+    r.engagement_id = plan.engagement_id;
+    r.candidate = Some(plan.candidate);
+    r.step = Some(plan.step);
+    r.ability = plan.ability.clone();
+    r.hosts = plan.hosts.clone();
+    r.authorized = true;
+    r.ok = ok;
+    r.outcome = mask_secrets(masks, outcome);
+    audit::append(audit_path, &r)
 }
 
 /// The reply to an arm request: either an armed token with its expiry, or the reason it was refused.
@@ -986,7 +1083,7 @@ mod gate_tests {
         let token = arm(&mut view, &s.audit(), c, st).unwrap().token.unwrap();
         let plan = confirm(&mut view, &s.audit(), token).unwrap();
         let failed = RunResult { exit: Exit::Code(3), pid: Some(4242), stdout: "out".into(), stderr: "bad".into(), secs: 0.1 };
-        let e = finish(Some(&mut view), &s.audit(), &plan, &failed).unwrap();
+        let e = finish(Some(&mut view), &s.audit(), &plan, &failed).unwrap().entry;
         assert_eq!(e.kind, "error");
         assert_eq!(e.exit_code, Some(3));
         assert_eq!(e.pid, Some(4242));
@@ -1007,13 +1104,16 @@ mod gate_tests {
         let token = arm(&mut view, &s.audit(), c, st).unwrap().token.unwrap();
         let plan = confirm(&mut view, &s.audit(), token).unwrap();
         let ok = RunResult { exit: Exit::Code(0), pid: Some(1), stdout: "fine".into(), stderr: String::new(), secs: 0.2 };
-        let e = finish(Some(&mut view), &s.audit(), &plan, &ok).unwrap();
+        let e = finish(Some(&mut view), &s.audit(), &plan, &ok).unwrap().entry;
         assert_eq!(e.kind, "finished");
         assert!(e.ok);
 
-        let (req, assumed) = model::chain_request(&view, c, st).expect("a successful step can be chained from");
+        let (req, basis) = model::chain_request(&view, c, st).expect("a successful step can be chained from");
         assert_eq!(req.from.as_deref(), view.app.candidates[c].steps[st].to.as_str().into());
-        assert_eq!(assumed.ability, "metasploit_exploit");
+        match basis {
+            model::ChainBasis::Assumed(a) => assert_eq!(a.ability, "metasploit_exploit"),
+            other => panic!("no fact was recognized, so the chain must be assumed: {other:?}"),
+        }
 
         // A reload is a new generation: the old success no longer authorizes a chain.
         view.generation += 1;
@@ -1071,7 +1171,7 @@ mod gate_tests {
         let script = format!("echo 'nxc got {secret}'; echo 'failed {secret}' 1>&2");
         let echo: Vec<String> = vec!["sh".into(), "-c".into(), script];
         let out = run(&echo, &Progress::default(), Duration::from_secs(20));
-        let fin = finish(Some(&mut view), &s.audit(), &plan, &out).unwrap();
+        let fin = finish(Some(&mut view), &s.audit(), &plan, &out).unwrap().entry;
         assert_eq!(fin.kind, "finished");
         assert!(fin.stdout.contains(MASKED_SECRET) && fin.stderr.contains(MASKED_SECRET), "{fin:?}");
 
@@ -1169,4 +1269,152 @@ mod gate_tests {
         assert_eq!(r.exit, Exit::Code(0), "a full pipe must not wedge the child");
         assert_eq!(r.stdout.len(), CAPTURE_CAP);
     }
+
+    /// Counts the rows in one store table whose `source_rule` is a wbird rule.
+    fn wbird_rows(db: &str, table: &str) -> i64 {
+        Connection::open(db)
+            .unwrap()
+            .query_row(&format!("SELECT COUNT(*) FROM {table} WHERE source_rule LIKE 'wbird:%'"), [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// Arms and confirms the netexec step against AUTH with `password`, then returns the plan.
+    fn confirmed_netexec(view: &mut Loaded, audit: &Path, c: usize, st: usize, password: &str) -> Plan {
+        netexec_on(view, c, st, AUTH, password);
+        let token = arm(view, audit, c, st).unwrap().token.expect("the authorized step arms");
+        confirm(view, audit, token).unwrap()
+    }
+
+    #[test]
+    fn a_confirmed_nxc_login_is_written_to_the_store_and_the_chain_is_grounded() {
+        let s = Scratch::new("write-nxc");
+        let db = store(&s);
+        let mut view = view_from(&db, Some(&format!("target:{AUTH}")), Some(&format!("hypothetical:access:{AUTH}")));
+        let c = metasploit_candidate(&view);
+        let st = step_index(&view, c);
+        let plan = confirmed_netexec(&mut view, &s.audit(), c, st, "Hunt3r-Pass");
+        assert_eq!(plan.db_path, db, "the plan carries the store it will write to");
+
+        let out = RunResult {
+            exit: Exit::Code(0),
+            pid: Some(7),
+            stdout: format!("SMB         {AUTH}      445    DC01             [+] admin:Hunt3r-Pass (Pwn3d!)\n"),
+            stderr: String::new(),
+            secs: 0.1,
+        };
+        let fin = finish(Some(&mut view), &s.audit(), &plan, &out).unwrap();
+        assert!(fin.note.starts_with("recorded 2 new fact(s)"), "{}", fin.note);
+        assert_eq!(fin.recorded.len(), 2);
+        assert_eq!(wbird_rows(&db, "credentials"), 1);
+        assert_eq!(wbird_rows(&db, "access_levels"), 1);
+        assert_eq!(audit_kinds(&s.audit()), vec!["started", "finished", "recorded"]);
+
+        let (_req, basis) = model::chain_request(&view, c, st).unwrap();
+        assert!(matches!(basis, model::ChainBasis::Grounded(_)), "a recorded fact grounds the chain");
+    }
+
+    #[test]
+    fn a_failed_nxc_login_writes_nothing_and_the_chain_stays_assumed() {
+        let s = Scratch::new("write-nxc-fail");
+        let db = store(&s);
+        let mut view = view_from(&db, Some(&format!("target:{AUTH}")), Some(&format!("hypothetical:access:{AUTH}")));
+        let c = metasploit_candidate(&view);
+        let st = step_index(&view, c);
+        let plan = confirmed_netexec(&mut view, &s.audit(), c, st, "Hunt3r-Pass");
+        let out = RunResult {
+            exit: Exit::Code(0),
+            pid: Some(8),
+            stdout: format!("SMB         {AUTH}      445    DC01             [-] admin:Hunt3r-Pass STATUS_LOGON_FAILURE\n"),
+            stderr: String::new(),
+            secs: 0.1,
+        };
+        let fin = finish(Some(&mut view), &s.audit(), &plan, &out).unwrap();
+        assert!(fin.note.contains("no new fact was recognized"), "{}", fin.note);
+        assert_eq!(wbird_rows(&db, "credentials"), 0);
+        assert_eq!(wbird_rows(&db, "access_levels"), 0);
+        let (_req, basis) = model::chain_request(&view, c, st).unwrap();
+        assert!(matches!(basis, model::ChainBasis::Assumed(_)));
+    }
+
+    #[test]
+    fn dumped_hashes_are_written_to_the_store_but_masked_in_the_audit_log() {
+        let s = Scratch::new("write-dump");
+        let db = store(&s);
+        let mut view = view_from(&db, Some(&format!("target:{AUTH}")), Some(&format!("hypothetical:access:{AUTH}")));
+        let c = metasploit_candidate(&view);
+        let st = step_index(&view, c);
+        set(&mut view, c, st, "ability", "impacket_secretsdump");
+        set(&mut view, c, st, "target", AUTH);
+        set(&mut view, c, st, "username", "admin");
+        set(&mut view, c, st, "password", "Hunt3r-Pass");
+        let token = arm(&mut view, &s.audit(), c, st).unwrap().token.expect("arms");
+        let plan = confirm(&mut view, &s.audit(), token).unwrap();
+
+        let nt = "8a4b77d52b1845bfe949ed1b9643bb18";
+        let out = RunResult {
+            exit: Exit::Code(0),
+            pid: Some(9),
+            stdout: format!("Administrator:500:aad3b435b51404eeaad3b435b51404ee:{nt}:::\n"),
+            stderr: String::new(),
+            secs: 0.1,
+        };
+        let fin = finish(Some(&mut view), &s.audit(), &plan, &out).unwrap();
+        assert_eq!(wbird_rows(&db, "credentials"), 1, "the hash is a real fact in the store");
+        let row: String = Connection::open(&db).unwrap().query_row("SELECT secret FROM credentials", [], |r| r.get(0)).unwrap();
+        assert_eq!(row, nt);
+        assert!(fin.entry.stdout.contains(MASKED_SECRET) && !fin.entry.stdout.contains(nt), "{}", fin.entry.stdout);
+        assert_secret_absent_from_log(&s.audit(), nt);
+    }
+
+    /// Live proof against a real Amban store, run by hand. Set `WBIRD_E2E_DB` (the store),
+    /// `WBIRD_E2E_ENGAGEMENT` (its id), `WBIRD_E2E_AUDIT` (a scratch audit file), `WBIRD_E2E_HOST` (an
+    /// authorized host) and optionally `WBIRD_E2E_PASSWORD`. Put a harmless `nxc` stub first on PATH.
+    /// Ignored by default so the normal test run stays offline.
+    #[test]
+    #[ignore = "needs WBIRD_E2E_* and a stub nxc on PATH; see the report"]
+    fn e2e_real_store_fire_records_a_fact() {
+        let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+        let db = env("WBIRD_E2E_DB");
+        let eid: i64 = env("WBIRD_E2E_ENGAGEMENT").parse().unwrap();
+        let audit = std::path::PathBuf::from(env("WBIRD_E2E_AUDIT"));
+        let host = env("WBIRD_E2E_HOST");
+        let password = std::env::var("WBIRD_E2E_PASSWORD").unwrap_or_else(|_| "Hunt3r-Pass".into());
+        let req = LoadRequest {
+            db_path: db.clone(),
+            engagement: Some(eid),
+            from: Some(format!("target:{host}")),
+            to: Some(format!("hypothetical:access:{host}")),
+            max_candidates: 50,
+        };
+        let (_boot, view) = model::load_with(&req, model::ChainBasis::Fresh);
+        let mut view = view.expect("the real store loads");
+        view.generation = 1;
+        let c = metasploit_candidate(&view);
+        let st = step_index(&view, c);
+        set(&mut view, c, st, "ability", "netexec_smb_auth_check");
+        set(&mut view, c, st, "target", &host);
+        set(&mut view, c, st, "username", "admin");
+        set(&mut view, c, st, "password", &password);
+        let token = arm(&mut view, &audit, c, st).unwrap().token.expect("the authorized step arms");
+        let plan = confirm(&mut view, &audit, token).unwrap();
+        let out = run(&plan.argv, &Progress::default(), FIRE_TIMEOUT);
+        let fin = finish(Some(&mut view), &audit, &plan, &out).unwrap();
+        println!("E2E exit={:?}", out.exit);
+        println!("E2E stdout={:?}", out.stdout);
+        println!("E2E note={}", fin.note);
+        println!("E2E recorded={:?}", fin.recorded);
+        let (_req, basis) = model::chain_request(&view, c, st).unwrap();
+        println!("E2E basis={}", match &basis { model::ChainBasis::Grounded(_) => "grounded", model::ChainBasis::Assumed(_) => "assumed", model::ChainBasis::Fresh => "fresh" });
+        // The chain reloads from the store, so the reloaded facts must carry the recorded credential.
+        let (_, reloaded) = model::load_with(&req, model::ChainBasis::Grounded(model::GroundedStep {
+            ability: plan.ability.clone(),
+            from_label: String::new(),
+            recorded: fin.recorded.clone(),
+        }));
+        let reloaded = reloaded.expect("the store reloads");
+        let confirmed = reloaded.facts.credentials.iter().filter(|c| c.principal == "admin" && c.kind == "confirmed").count();
+        println!("E2E reloaded confirmed admin credentials={confirmed}");
+        assert!(!fin.recorded.is_empty() && confirmed >= 1 || out.stdout.contains("[-]"));
+    }
 }
+

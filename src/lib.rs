@@ -8,6 +8,7 @@
 //! crate directly and skip the terminal code entirely.
 
 pub mod backends;
+pub mod writeback;
 pub mod cli;
 pub mod coa;
 pub mod demo;
@@ -20,6 +21,7 @@ pub use coa::{
     candidate_detail, choke_points, derivation, generate_candidates, pareto_front, step_detail, CandidateDetail, Operation,
     OperationStep, RiskSource, StepDetail,
 };
+pub use coa::risk_table::blast_label;
 pub use demo::run_demo;
 pub use graph::{
     host_authorized_now, list_engagements, load_engagement_from_sqlite, load_from_sqlite, run_query, EngagementInfo,

@@ -8,7 +8,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-/// One audit record. `kind` is one of `built`, `refused`, `started`, `finished`, `error`.
+/// One audit record. `kind` is one of `built`, `refused`, `started`, `finished`, `recorded`, `error`.
+/// `recorded` is written when a store row was created from a fire's output, and it names the rows.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct LogEntry {
     /// Unix milliseconds when the event was recorded.

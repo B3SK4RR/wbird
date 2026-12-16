@@ -1,9 +1,9 @@
 // wbird GUI: one state object, one delegated event handler, full re-render of the active view.
 // Every number and sentence on screen comes from the wbird library through a Tauri command.
 
-import { invoke, setWindowTitle, hasRuntime } from "./api.js";
-import { esc, shortPath, plural, clock } from "./util.js";
-import { mountWorking } from "./spinner.js";
+import { invoke, setWindowTitle, hasRuntime, windowControl, isWindowMaximized, onWindowResized } from "./api.js";
+import { esc, shortPath, plural, clock, num, pad2, duration } from "./util.js";
+import { skeletonFor } from "./views/skeleton.js";
 import * as candidatesView from "./views/candidates.js";
 import * as chainView from "./views/chain.js";
 import * as factsView from "./views/facts.js";
@@ -11,6 +11,12 @@ import * as dispatchView from "./views/dispatch.js";
 import * as engagementsView from "./views/engagements.js";
 import { openStoreForm } from "./views/common.js";
 import { applyTabSelection } from "./tabs.js";
+import { createPalette } from "./palette/palette.js";
+import { PRESETS } from "./motion/spring.js";
+import { springElement, stopMotion } from "./motion/dom.js";
+import { captureRects, playFlip } from "./motion/flip.js";
+import { flourish, wirePressFeedback } from "./motion/feedback.js";
+import { telemetry } from "./telemetry.js";
 
 const TABS = ["candidates", "chain", "facts", "dispatch", "engagements"];
 const TAB_LABEL = {
@@ -48,15 +54,6 @@ export const state = {
 
 const $ = (sel) => document.querySelector(sel);
 const viewEl = () => $("#view");
-
-let stopWorking = null;
-
-function setWorking(on) {
-  if (!on && stopWorking) {
-    stopWorking();
-    stopWorking = null;
-  }
-}
 
 // ---------- toasts ----------
 
@@ -135,6 +132,8 @@ async function applyBoot(boot) {
   stopFireTimers();
   if (count > 0) await ensureDetail(state.selected);
   renderAll();
+  // The real view arrives in the place its skeleton held, and springs in to settle there.
+  enterView();
   setTitle();
 }
 
@@ -290,6 +289,8 @@ function renderChrome() {
   chipDot.classList.toggle("off", !eng && !b?.legacy);
 
   applyTabSelection(document.querySelectorAll(".tab"), state.tab);
+  // The pill is placed at once on first render. Later moves are sprung in setTab.
+  if (indicatorAt === null) placeIndicator(state.tab);
 
   const store = $("#statusStore");
   store.innerHTML = b ? `store <b>${esc(shortPath(b.store.path))}</b>` : "store";
@@ -373,14 +374,12 @@ function fatalCard(message) {
     </div>`;
 }
 
-function renderView() {
+function renderViewInner() {
   const el = viewEl();
   const b = state.boot;
 
-  setWorking(false);
   if (state.loading) {
-    el.innerHTML = '<div class="working-host"></div>';
-    stopWorking = mountWorking(el.firstElementChild);
+    el.innerHTML = skeletonFor(state.tab);
     return;
   }
 
@@ -431,9 +430,179 @@ function renderView() {
   }
 }
 
+/**
+ * Re-renders the view. When the candidate list is on screen, its rows are measured before the render
+ * and animated to their new places after it (FLIP), and the list keeps its scroll position.
+ */
+function renderView() {
+  const oldList = document.querySelector(".cand-list");
+  const before = oldList ? captureRects(oldList) : null;
+  const scroll = oldList ? oldList.scrollTop : 0;
+
+  renderViewInner();
+
+  const list = document.querySelector(".cand-list");
+  if (list && before) {
+    list.scrollTop = scroll;
+    playFlip(list, before);
+  }
+  animateFirePanel();
+}
+
 function renderAll() {
   renderChrome();
   renderView();
+}
+
+// ---------- motion: the tab indicator, the view, and the fire panel ----------
+
+/** Where the tab pill is now, in pixels from the tab bar's left edge. Null until first placed. */
+let indicatorAt = null;
+
+function tabIndicatorEl() {
+  return document.querySelector(".tab-indicator");
+}
+
+function paintIndicator(rect) {
+  const el = tabIndicatorEl();
+  if (!el) return;
+  indicatorAt = rect;
+  el.style.transform = `translateX(${rect.left}px)`;
+  el.style.width = `${rect.width}px`;
+}
+
+function tabRect(name) {
+  const tab = document.querySelector(`.tab[data-tab="${name}"]`);
+  return tab ? { left: tab.offsetLeft, width: tab.offsetWidth } : null;
+}
+
+/** Puts the pill on a tab at once. Used for the first placement and on resize. */
+function placeIndicator(name) {
+  const el = tabIndicatorEl();
+  const rect = tabRect(name);
+  if (!el || !rect) return;
+  stopMotion(el);
+  paintIndicator(rect);
+}
+
+/** Springs the pill from wherever it is now to the named tab. */
+function moveIndicator(name) {
+  const el = tabIndicatorEl();
+  const to = tabRect(name);
+  if (!el || !to) return;
+  const from = indicatorAt ?? to;
+  springElement(el, {
+    from: 0,
+    to: 1,
+    config: PRESETS.settle,
+    apply: (node, p) => {
+      const rect = {
+        left: from.left + (to.left - from.left) * p,
+        width: from.width + (to.width - from.width) * p,
+      };
+      node.style.transform = `translateX(${rect.left}px)`;
+      node.style.width = `${rect.width}px`;
+      indicatorAt = rect;
+    },
+  });
+}
+
+window.addEventListener("resize", () => placeIndicator(state.tab));
+
+/** Enters the view by spring when the tab changes. The view element itself moves, not its children. */
+function enterView() {
+  const el = viewEl();
+  springElement(el, {
+    from: 0,
+    to: 1,
+    config: PRESETS.settle,
+    apply: (node, p) => {
+      node.style.opacity = String(Math.min(1, p));
+      node.style.transform = `translateY(${(1 - p) * 8}px)`;
+    },
+    onDone: () => {
+      el.style.opacity = "";
+      el.style.transform = "";
+    },
+  });
+}
+
+/** How each fire phase enters: a settle, a bounce on success, and a shake on failure. */
+const FIRE_ENTER = {
+  armed: "settle",
+  running: "settle",
+  refused: "settle",
+  ok: "bouncy",
+  failed: "shake",
+};
+let lastFireKey = null;
+
+/**
+ * Animates the fire panel when its phase changes. Keyed on candidate, step and phase, so a re-render
+ * with the same phase (a sort, a tooltip, the expiry tick) does not replay the entrance.
+ */
+function animateFirePanel() {
+  const f = state.fire;
+  if (!f) {
+    lastFireKey = null;
+    return;
+  }
+  const key = `${f.candidate}:${f.step}:${f.phase}:${f.ok ?? ""}`;
+  if (key === lastFireKey) return;
+  lastFireKey = key;
+  const el = document.querySelector("[data-fire-state]");
+  if (!el) return;
+
+  const phaseKey = f.phase === "done" ? (f.ok ? "ok" : "failed") : f.phase;
+  const kind = FIRE_ENTER[phaseKey] ?? "settle";
+  const config = PRESETS[kind === "shake" ? "shake" : kind === "bouncy" ? "bouncy" : "settle"];
+
+  if (kind === "shake") {
+    // Starts displaced and springs back through zero, so the panel rocks side to side and settles.
+    springElement(el, {
+      from: 1,
+      to: 0,
+      config,
+      apply: (node, p) => {
+        node.style.transform = `translateX(${p * 10}px)`;
+      },
+      onDone: () => {
+        el.style.transform = "";
+      },
+    });
+    return;
+  }
+
+  springElement(el, {
+    from: 0,
+    to: 1,
+    config,
+    apply: (node, p) => {
+      node.style.opacity = String(Math.min(1, Math.max(0, p)));
+      node.style.transform = kind === "bouncy" ? `scale(${0.96 + 0.04 * p})` : `translateY(${(1 - p) * 6}px)`;
+    },
+    onDone: () => {
+      el.style.opacity = "";
+      el.style.transform = "";
+    },
+  });
+
+  if (phaseKey === "ok") {
+    const mark = el.querySelector(".verdict-mark");
+    if (mark) {
+      springElement(mark, {
+        from: 0.4,
+        to: 1,
+        config: PRESETS.bouncy,
+        apply: (node, p) => {
+          node.style.transform = `scale(${p})`;
+        },
+        onDone: () => {
+          mark.style.transform = "";
+        },
+      });
+    }
+  }
 }
 
 /** The context every view receives: current state plus the helpers it may call. */
@@ -476,26 +645,12 @@ const actions = {
     await select(Number(el.dataset.index));
   },
 
-  async regenerate() {
-    const from = state.draftFrom.trim();
-    const to = state.draftTo.trim();
-    await loadStore({
-      path: state.boot.store.path,
-      engagement: state.boot.session?.engagement_id ?? null,
-      from: from || null,
-      to: to || null,
-    });
-    toast("Candidates regenerated");
+  regenerate() {
+    return regenerate();
   },
 
-  async switchEngagement(el) {
-    const id = Number(el.dataset.id);
-    if (state.boot?.engagements.find((e) => e.id === id)?.active) return;
-    state.draftFrom = "";
-    state.draftTo = "";
-    state.selected = 0;
-    await loadStore({ path: state.boot.store.path, engagement: id });
-    toast(`Switched to engagement #${id}`);
+  switchEngagement(el) {
+    return switchEngagementTo(Number(el.dataset.id));
   },
 
   async openStore() {
@@ -533,44 +688,23 @@ const actions = {
       if (state.fire?.phase === "armed") await disarm();
       toast(`Saved ${field} on step ${step + 1}`);
       renderAll();
+      flourish(document.querySelector(`[data-step="${step}"] [data-action="save-field"][data-field="${CSS.escape(field)}"]`), "ok", "Saved");
     } catch (err) {
       toast(String(err), "err");
+      flourish(el, "err");
     }
   },
 
-  async dispatch(el) {
-    const step = Number(el.closest("[data-step]")?.dataset.step);
-    try {
-      const entry = await invoke("dispatch_step", { candidate: state.selected, step });
-      state.log = await loadLog();
-      toast(entry.ok ? "Command line built. Nothing was executed." : "Dispatch reported an error", entry.ok ? "ok" : "err");
-      renderAll();
-    } catch (err) {
-      toast(String(err), "err");
-    }
+  dispatch(el) {
+    return buildStep(Number(el.closest("[data-step]")?.dataset.step));
   },
 
   // Arming is the first deliberate interaction. The backend runs the full gate against a fresh read
   // of the store, and only then issues a token. Nothing executes here.
-  async fireArm(el) {
+  fireArm(el) {
     const step = Number(el.closest("[data-step]")?.dataset.step);
     if (Number.isNaN(step)) return;
-    const candidate = state.selected;
-    try {
-      const reply = await invoke("arm_fire", { candidate, step });
-      if (reply.armed) {
-        state.fire = { candidate, step, phase: "armed", token: reply.token, expiresAt: reply.expires_at_ms, command: reply.gate.command ?? "", hosts: reply.gate.hosts };
-        startArmTimer();
-        toast("Armed. Confirm fire to run this exact command.");
-      } else {
-        state.fire = { candidate, step, phase: "refused", reason: reply.gate.reason, command: reply.gate.command ?? "" };
-        toast(reply.gate.reason, "err");
-      }
-      state.log = await loadLog();
-    } catch (err) {
-      toast(String(err), "err");
-    }
-    renderAll();
+    return armStep(step);
   },
 
   fireCancel() {
@@ -603,8 +737,11 @@ const actions = {
       f.phase = "done";
       f.ok = reply.ok;
       f.result = reply.entry;
+      f.recorded = reply.recorded;
+      f.note = reply.note;
       state.log = await loadLog();
-      toast(reply.ok ? "Fired. The command exited 0." : `Fired, but it did not succeed: ${reply.entry.outcome}`, reply.ok ? "ok" : "err");
+      const extra = reply.recorded.length ? ` ${reply.recorded.length} new fact(s) recorded in the store.` : "";
+      toast(reply.ok ? `Fired. The command exited 0.${extra}` : `Fired, but it did not succeed: ${reply.entry.outcome}`, reply.ok ? "ok" : "err");
     } catch (err) {
       stopFirePoll();
       f.phase = "refused";
@@ -615,8 +752,8 @@ const actions = {
     renderAll();
   },
 
-  // Starts a new view from the fired step's destination, assuming it worked. Only a successful
-  // fire in this very load is accepted by the backend.
+  // Starts a new view from the fired step's destination. When its output was recorded, the view reloads
+  // from the store; otherwise it assumes the step worked. Only a successful fire in this load is accepted.
   async chainFurther() {
     const f = state.fire;
     if (!f || f.phase !== "done" || !f.ok) return;
@@ -627,7 +764,9 @@ const actions = {
       state.draftFrom = "";
       state.draftTo = "";
       await applyBoot(boot);
-      toast("Chained from the fired step, assuming it succeeded.");
+      toast(boot.session?.grounded
+        ? `Chained from the fired step, reloaded from ${boot.session.grounded.recorded.length} fact(s) recorded in the store.`
+        : "Chained from the fired step, assuming it succeeded.");
     } catch (err) {
       toast(String(err), "err");
     }
@@ -690,7 +829,195 @@ const actions = {
   aboutClose() {
     $("#aboutDialog").close();
   },
+
+  winMinimize() {
+    return windowControl("minimize");
+  },
+
+  async winMaximize() {
+    await windowControl("toggle");
+    await syncMaximizeButton();
+  },
+
+  winClose() {
+    return windowControl("close");
+  },
 };
+
+/** Shows "restore" on the maximize control while the window is maximized. */
+async function syncMaximizeButton() {
+  const btn = $("#winMaximize");
+  if (!btn) return;
+  const maximized = await isWindowMaximized();
+  btn.classList.toggle("is-max", maximized);
+  btn.setAttribute("aria-label", maximized ? "Restore" : "Maximize");
+  btn.title = maximized ? "Restore" : "Maximize";
+}
+onWindowResized(syncMaximizeButton);
+
+/** Regenerates the candidates for the draft objective. Same command as the Regenerate button. */
+async function regenerate() {
+  const from = state.draftFrom.trim();
+  const to = state.draftTo.trim();
+  await loadStore({
+    path: state.boot.store.path,
+    engagement: state.boot.session?.engagement_id ?? null,
+    from: from || null,
+    to: to || null,
+  });
+  const button = document.querySelector('[data-action="regenerate"]');
+  if (state.fatal) flourish(button, "err");
+  else flourish(button, "ok", "Regenerated");
+  toast("Candidates regenerated");
+}
+
+async function switchEngagementTo(id) {
+  if (state.boot?.engagements.find((e) => e.id === id)?.active) return;
+  state.draftFrom = "";
+  state.draftTo = "";
+  state.selected = 0;
+  await loadStore({ path: state.boot.store.path, engagement: id });
+  toast(`Switched to engagement #${id}`);
+}
+
+/** Builds one step's command line through the backend. Nothing is executed. */
+async function buildStep(step) {
+  const button = () => document.querySelector(`[data-step="${step}"] [data-action="dispatch"]`);
+  try {
+    const entry = await invoke("dispatch_step", { candidate: state.selected, step });
+    state.log = await loadLog();
+    toast(entry.ok ? "Command line built. Nothing was executed." : "Dispatch reported an error", entry.ok ? "ok" : "err");
+    renderAll();
+    if (entry.ok) flourish(button(), "ok", "Built");
+    else flourish(button(), "err");
+  } catch (err) {
+    toast(String(err), "err");
+    flourish(button(), "err");
+  }
+}
+
+/** Asks the backend gate to arm one step of the selected candidate. Nothing runs here. */
+async function armStep(step) {
+  const candidate = state.selected;
+  try {
+    const reply = await invoke("arm_fire", { candidate, step });
+    if (reply.armed) {
+      state.fire = { candidate, step, phase: "armed", token: reply.token, expiresAt: reply.expires_at_ms, command: reply.gate.command ?? "", hosts: reply.gate.hosts };
+      startArmTimer();
+      toast("Armed. Confirm fire to run this exact command.");
+    } else {
+      state.fire = { candidate, step, phase: "refused", reason: reply.gate.reason, command: reply.gate.command ?? "" };
+      toast(reply.gate.reason, "err");
+    }
+    state.log = await loadLog();
+  } catch (err) {
+    toast(String(err), "err");
+  }
+  renderAll();
+  if (state.fire?.phase === "armed") flourish(document.querySelector('[data-action="fire-confirm"]'), "ok");
+  else if (state.fire?.phase === "refused") flourish(document.querySelector('[data-fire-state="refused"]'), "err");
+}
+
+// ---------- command palette ----------
+
+const TAB_SHORTCUT_LABEL = TABS.map((_, i) => `ctrl+${i + 1}`);
+
+/**
+ * Every command the palette offers right now. Each `run` calls the same function the matching button
+ * calls, so a palette command is never a separate code path. Fire commands appear only in the states
+ * where the backend would accept them.
+ */
+function paletteCommands() {
+  const cmds = [];
+  const add = (id, group, label, run, { hint = "", keywords = "" } = {}) => cmds.push({ id, group, label, run, hint, keywords });
+  const b = state.boot;
+  const session = b?.session ?? null;
+  const detail = state.details.get(state.selected) ?? null;
+
+  TABS.forEach((t, i) => add(`tab-${t}`, "View", `Go to ${TAB_LABEL[t]}`, () => setTab(t), { hint: TAB_SHORTCUT_LABEL[i], keywords: "tab view" }));
+  add("about", "App", "About wbird", () => actions.aboutOpen(), { keywords: "version" });
+  add("win-min", "Window", "Minimize window", () => actions.winMinimize());
+  add("win-max", "Window", "Maximize or restore window", () => actions.winMaximize());
+
+  if (b?.store.state === "ok") {
+    add("reload-store", "Store", "Reload fact store", () => loadStore({ path: state.boot.store.path, engagement: state.boot.session?.engagement_id ?? null }), { keywords: "refresh read" });
+    add("reload-log", "Store", "Reload dispatch log", async () => {
+      state.log = await loadLog();
+      renderAll();
+    }, { keywords: "audit records" });
+  }
+
+  if (session && session.candidates.length) {
+    add("regenerate", "Candidates", "Regenerate candidates", () => regenerate(), { keywords: "from to objective rebuild" });
+    add("sort-cost", "Candidates", "Sort by cost", () => setSort("cost"), { keywords: "order" });
+    add("sort-risk", "Candidates", "Sort by detection risk", () => setSort("risk"), { keywords: "order" });
+    add("sort-rev", "Candidates", "Sort by reversibility", () => setSort("rev"), { keywords: "order" });
+    add("pareto", "Candidates", state.paretoOnly ? "Show every candidate" : "Show Pareto front only", () => {
+      state.paretoOnly = !state.paretoOnly;
+      renderView();
+    });
+    session.candidates.forEach((c) => {
+      add(`cand-${c.index}`, "Candidates", `Open candidate #${pad2(c.index + 1)}`, () => select(c.index), {
+        hint: `cost ${num(c.total_cost)}`,
+        keywords: c.techniques.join(" "),
+      });
+    });
+
+    if (detail && detail.index === state.selected) {
+      detail.steps.forEach((step) => {
+        const n = step.index + 1;
+        add(`build-${step.index}`, "Technique", `Build command line: step ${n} ${step.ability}`, () => buildStep(step.index), {
+          hint: "nothing executed",
+          keywords: "dispatch",
+        });
+        const f = state.fire;
+        const armedHere = f && f.candidate === state.selected && f.step === step.index && f.phase === "armed";
+        if (step.fire.fire_offered && !armedHere) {
+          add(`arm-${step.index}`, "Fire", `Arm live fire: step ${n} ${step.ability}`, () => armStep(step.index), {
+            hint: step.fire.hosts.join(", "),
+            keywords: "execute run authorized",
+          });
+        }
+      });
+    }
+  }
+
+  if (state.fire?.phase === "armed") {
+    add("confirm-fire", "Fire", `Confirm fire: step ${state.fire.step + 1}`, () => actions.fireConfirm(), { hint: "runs once", keywords: "execute run" });
+    add("disarm-fire", "Fire", "Disarm fire", () => actions.fireCancel(), { keywords: "cancel" });
+  }
+  if (state.fire?.phase === "done" && state.fire.ok) {
+    add("chain-fire", "Fire", `Chain further from step ${state.fire.step + 1}`, () => actions.chainFurther(), { keywords: "continue next" });
+  }
+
+  if (b?.engagements?.length) {
+    b.engagements.forEach((e) => {
+      add(`eng-${e.id}`, "Engagement", `Switch to engagement #${e.id}${e.label ? ` ${e.label}` : ""}`, () => switchEngagementTo(e.id), {
+        hint: e.active ? "active" : "",
+        keywords: "engagement load",
+      });
+    });
+  }
+
+  add("reveal", "Facts", state.reveal ? "Hide secrets" : "Reveal secrets", () => actions.toggleReveal(), { keywords: "credential password" });
+  return cmds;
+}
+
+/** Changes the candidate sort. Same effect as the Sort dropdown. */
+function setSort(key) {
+  state.sort = key;
+  renderView();
+}
+
+async function runPaletteCommand(command) {
+  try {
+    await command.run();
+  } catch (err) {
+    toast(String(err), "err");
+  }
+}
+
+const palette = createPalette({ root: $("#palette"), getCommands: paletteCommands, onRun: runPaletteCommand });
 
 function setTab(name) {
   if (!TABS.includes(name) || name === state.tab) return;
@@ -698,6 +1025,8 @@ function setTab(name) {
   // The tab bar is updated first, from state, so no render below can leave a stale selection.
   applyTabSelection(document.querySelectorAll(".tab"), state.tab);
   renderAll();
+  moveIndicator(name);
+  enterView();
   const needsDetail = (name === "chain" || name === "candidates") && state.boot?.session?.candidates.length;
   if (needsDetail && !state.details.has(state.selected)) {
     ensureDetail(state.selected).then(renderAll);
@@ -725,6 +1054,7 @@ document.addEventListener("change", (event) => {
     case "sort":
       state.sort = el.value;
       renderView();
+      flourish(document.querySelector("#sortSel"), "ok");
       break;
     case "pareto":
       state.paretoOnly = el.checked;
@@ -761,7 +1091,18 @@ document.addEventListener("input", (event) => {
   }
 });
 
+// Cmd+K / Ctrl+K opens the command palette from anywhere, including inside a field. It is listened
+// for in the capture phase so no view handler gets the key first.
+document.addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    palette.toggle();
+  }
+}, true);
+
 document.addEventListener("keydown", async (event) => {
+  // While the palette is open it owns the keyboard; its own input handles every key.
+  if (palette.isOpen()) return;
   const target = event.target;
   if (event.key === "Enter" && target.dataset?.enter === "save-field") {
     event.preventDefault();
@@ -801,6 +1142,7 @@ document.addEventListener("keydown", async (event) => {
 });
 
 $("#engagementChip").addEventListener("click", () => setTab("engagements"));
+wirePressFeedback();
 $("#aboutBtn").addEventListener("click", () => $("#aboutDialog").showModal());
 $("#aboutClose").addEventListener("click", () => $("#aboutDialog").close());
 
@@ -809,4 +1151,81 @@ $("#aboutDialog").addEventListener("click", (event) => {
   if (event.target === $("#aboutDialog")) $("#aboutDialog").close();
 });
 
+// ---------- telemetry footer ----------
+
+// Latency is every backend call's measured round trip (see api.js). A once-a-second heartbeat keeps the
+// chart moving while the window is idle: it is the existing fire_status command, which also reports
+// whether a fire is running. None of the numbers on the footer are generated.
+const telemetryView = { chart: null, started: performance.now() };
+const TELEMETRY_BEAT_MS = 1000;
+
+function mountLatencyChart() {
+  const host = $("#tmChart");
+  const UPlot = window.uPlot;
+  if (!UPlot) {
+    host.textContent = "chart unavailable";
+    return;
+  }
+  const width = Math.max(120, host.clientWidth);
+  telemetryView.chart = new UPlot(
+    {
+      width,
+      height: 30,
+      legend: { show: false },
+      cursor: { show: false },
+      select: { show: false },
+      axes: [{ show: false }, { show: false }],
+      scales: { x: { time: false }, y: { range: (_u, _min, max) => [0, Math.max(4, max * 1.2)] } },
+      padding: [3, 0, 3, 0],
+      series: [{}, { stroke: "#39e6c2", width: 1.4, fill: "rgba(57, 230, 194, 0.14)", points: { show: false } }],
+    },
+    [[0], [0]],
+    host,
+  );
+  window.addEventListener("resize", () => {
+    telemetryView.chart?.setSize({ width: Math.max(120, host.clientWidth), height: 30 });
+  });
+}
+
+function paintTelemetry() {
+  const s = telemetry.stats();
+  const fmt = (v) => (v === null ? "-" : v.toFixed(1));
+  $("#tmLast").textContent = fmt(s.last?.ms ?? null);
+  $("#tmP50").textContent = fmt(s.p50);
+  $("#tmP95").textContent = fmt(s.p95);
+  $("#tmCount").textContent = String(s.count);
+  if (telemetryView.chart) {
+    const { xs, ys } = s.series;
+    telemetryView.chart.setData(xs.length ? [xs, ys] : [[0], [0]]);
+  }
+}
+
+function paintFire(status) {
+  const el = $("#tmFire");
+  el.classList.toggle("live", Boolean(status.running));
+  el.textContent = status.running
+    ? `running · ${status.pid ? `pid ${status.pid}` : "starting"} · ${(status.elapsed_ms / 1000).toFixed(1)}s`
+    : "idle";
+}
+
+async function heartbeat() {
+  try {
+    paintFire(await invoke("fire_status"));
+  } catch (_) {
+    // A missed beat changes nothing; the next one will try again.
+  }
+  paintTelemetry();
+}
+
+function startTelemetry() {
+  $("#tmUptime").textContent = duration(0);
+  mountLatencyChart();
+  paintTelemetry();
+  setInterval(() => {
+    $("#tmUptime").textContent = duration(performance.now() - telemetryView.started);
+  }, 1000);
+  if (hasRuntime) setInterval(heartbeat, TELEMETRY_BEAT_MS);
+}
+
+startTelemetry();
 bootstrap();
