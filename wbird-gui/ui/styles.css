@@ -144,6 +144,19 @@ button, input, select { font: inherit; color: inherit; }
 .icon-btn svg { width: 16px; height: 16px; }
 .icon-btn .stroke { fill: none; stroke: var(--text-2); stroke-width: 1.5; stroke-linecap: round; }
 
+/* Window controls: the app draws its own minimize, maximize and close, since the window has no OS chrome. */
+.win-controls { display: flex; align-items: center; height: 32px; margin-left: 6px; padding-left: 10px; border-left: 1px solid var(--line-strong); }
+.win-btn {
+  appearance: none; width: 42px; height: 32px; display: grid; place-items: center; cursor: pointer;
+  border: 0; border-radius: 7px; background: transparent; color: var(--text-2);
+}
+.win-btn svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
+.win-btn:hover { background: rgba(255, 255, 255, 0.05); color: var(--text); }
+.win-btn.close:hover { background: var(--danger-soft); color: var(--danger); }
+.win-btn .win-restore { display: none; }
+.win-btn.is-max .win-max { display: none; }
+.win-btn.is-max .win-restore { display: block; }
+
 /* ---------- Status bar ---------- */
 
 .statusbar {
