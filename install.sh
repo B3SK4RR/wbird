@@ -33,8 +33,11 @@ ensure_c_toolchain() {
   fi
 }
 
+RUSTUP_JUST_BOOTSTRAPPED=0
+
 ensure_rust() {
   if rust_is_new_enough; then return 0; fi
+  RUSTUP_JUST_BOOTSTRAPPED=1
   echo "[*] cargo is missing or older than 1.$MIN_MINOR (distro packages are often stale) - installing a current toolchain via rustup"
   if ! have rustup; then
     if have curl; then
@@ -57,3 +60,12 @@ ensure_rust
 cargo build --release
 sudo install -m 0755 target/release/wbird /usr/local/bin/wbird
 echo "installed: $(command -v wbird)"
+
+if [ "$RUSTUP_JUST_BOOTSTRAPPED" = "1" ]; then
+  echo
+  echo "*** this shell's PATH still points at the old cargo/rustc - wbird itself is already"
+  echo "*** built and installed fine, but if you run cargo by hand in this same shell later"
+  echo "*** it'll hit the old one again. Run one of these first:"
+  echo "***   . \"\$HOME/.cargo/env\""
+  echo "*** or just open a new terminal."
+fi
