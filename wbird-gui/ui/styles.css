@@ -49,17 +49,15 @@
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 
+/* The window itself is transparent, so the OS backdrop can show at its rounded outer edge. Every
+   pixel of the app sits on .app, which is opaque. */
+html, body { background: transparent; }
+
 body {
   font-family: var(--font-ui);
   font-size: 13.5px;
   line-height: 1.5;
   color: var(--text);
-  background-color: var(--bg-0);
-  background-image:
-    radial-gradient(1100px 560px at 0% -12%, rgba(57, 230, 194, 0.085), transparent 62%),
-    radial-gradient(900px 500px at 105% 0%, rgba(57, 230, 194, 0.045), transparent 60%),
-    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.012) 0 1px, transparent 1px 28px),
-    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.012) 0 1px, transparent 1px 28px);
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
   user-select: none;
@@ -73,7 +71,15 @@ body.selectable, body.selectable * { user-select: text; }
 
 button, input, select { font: inherit; color: inherit; }
 
-.app { display: flex; flex-direction: column; height: 100vh; min-width: 0; }
+.app {
+  display: flex; flex-direction: column; height: 100vh; min-width: 0; overflow: hidden;
+  border-radius: 12px; border: 1px solid var(--line-strong); background-color: var(--bg-0);
+  background-image:
+    radial-gradient(1100px 560px at 0% -12%, rgba(57, 230, 194, 0.085), transparent 62%),
+    radial-gradient(900px 500px at 105% 0%, rgba(57, 230, 194, 0.045), transparent 60%),
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.012) 0 1px, transparent 1px 28px),
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.012) 0 1px, transparent 1px 28px);
+}
 
 .mono { font-family: var(--font-mono); font-feature-settings: "zero" 1; }
 .muted { color: var(--text-2); }
