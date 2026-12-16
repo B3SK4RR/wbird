@@ -16,6 +16,7 @@ use wbird::{
 
 use crate::audit::{self, LogEntry};
 use crate::fire::{self, FiredOk, GateDto, Pending};
+use wbird::blast_label;
 
 /// What to load. `max_candidates == usize::MAX` means no cap.
 #[derive(Debug, Clone)]
@@ -45,10 +46,38 @@ pub struct Loaded {
     pub pending: Option<Pending>,
     /// Bumped on every load. A confirm or a chain from an earlier load is refused.
     pub generation: u64,
-    /// Set when this view was started from a step that fired successfully.
+    /// Set when this view was started from a step that fired successfully and whose result was not
+    /// recognized in its output. The view assumes that step worked.
     pub assumed: Option<AssumedStep>,
+    /// Set when this view was started from a step whose output was recognized and written to the
+    /// store. The view's facts come from the store, which now holds those rows.
+    pub grounded: Option<GroundedStep>,
     /// The last successful fire in this view, which "chain further" may start from.
     pub fired_ok: Option<FiredOk>,
+}
+
+/// What a chained view starts from: nothing (a plain load), a step assumed to have worked, or a
+/// step whose real output was recorded in the store.
+#[derive(Clone, Debug)]
+pub enum ChainBasis {
+    Fresh,
+    Assumed(AssumedStep),
+    Grounded(GroundedStep),
+}
+
+/// The step whose real output was written to the store, and the facts it wrote.
+#[derive(Clone, Debug)]
+pub struct GroundedStep {
+    pub ability: String,
+    pub from_label: String,
+    pub recorded: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct GroundedDto {
+    pub ability: String,
+    pub from_label: String,
+    pub recorded: Vec<String>,
 }
 
 /// The step a chained view assumes succeeded. Its labels come from the fact graph and never carry a secret.
@@ -97,6 +126,8 @@ pub struct CandidateDto {
     pub total_cost: f64,
     pub total_detection_risk: f64,
     pub min_reversibility: f64,
+    pub total_blast_radius: f64,
+    pub blast_label: &'static str,
     pub step_count: usize,
     pub pareto: bool,
     pub abilities: Vec<String>,
@@ -179,6 +210,8 @@ pub struct SessionDto {
     pub note: Option<String>,
     /// Set on a view started by "chain further": the step it assumes succeeded.
     pub assumed: Option<AssumedDto>,
+    /// Set on a view started by "chain further" after a step's output was recorded in the store.
+    pub grounded: Option<GroundedDto>,
 }
 
 #[derive(Serialize)]
@@ -205,6 +238,8 @@ pub struct StepDto {
     pub risk_source: &'static str,
     pub risk_source_text: &'static str,
     pub editable_fields: Vec<String>,
+    pub blast_radius: f64,
+    pub blast_label: &'static str,
     pub params: BTreeMap<String, String>,
     pub cost: f64,
     pub detection_risk: f64,
@@ -224,6 +259,8 @@ pub struct CandidateDetailDto {
     pub total_cost: f64,
     pub total_detection_risk: f64,
     pub min_reversibility: f64,
+    pub total_blast_radius: f64,
+    pub blast_label: &'static str,
     pub pareto: bool,
     pub steps: Vec<StepDto>,
 }
@@ -252,11 +289,16 @@ pub struct AppInfo {
 /// engagement id, or a corrupt file all come back as `BootState` fields the UI can show.
 #[cfg(test)]
 pub fn load(req: &LoadRequest) -> (BootState, Option<Loaded>) {
-    load_with(req, None)
+    load_with(req, ChainBasis::Fresh)
 }
 
-/// As [`load`], and marks the new view as started from a step that was assumed to succeed.
-pub fn load_with(req: &LoadRequest, assumed: Option<AssumedStep>) -> (BootState, Option<Loaded>) {
+/// As [`load`], and records what the view was started from (see [`ChainBasis`]).
+pub fn load_with(req: &LoadRequest, basis: ChainBasis) -> (BootState, Option<Loaded>) {
+    let (assumed, grounded) = match basis {
+        ChainBasis::Fresh => (None, None),
+        ChainBasis::Assumed(a) => (Some(a), None),
+        ChainBasis::Grounded(g) => (None, Some(g)),
+    };
     let store = check_store(&req.db_path);
     if store.state != "ok" {
         return (
@@ -315,6 +357,7 @@ pub fn load_with(req: &LoadRequest, assumed: Option<AssumedStep>) -> (BootState,
         pending: None,
         generation: 0,
         assumed,
+        grounded,
         fired_ok: None,
     };
 
@@ -395,6 +438,8 @@ fn session_dto(view: &Loaded) -> SessionDto {
             total_cost: c.total_cost,
             total_detection_risk: c.total_detection_risk,
             min_reversibility: c.min_reversibility,
+            total_blast_radius: c.total_blast_radius,
+            blast_label: blast_label(c.total_blast_radius),
             step_count: c.steps.len(),
             pareto: front.iter().any(|f| f == c),
             abilities: c.steps.iter().map(|s| s.ability.clone()).collect(),
@@ -424,6 +469,7 @@ fn session_dto(view: &Loaded) -> SessionDto {
         facts: facts_dto(facts),
         note,
         assumed: view.assumed.as_ref().map(|a| AssumedDto { ability: a.ability.clone(), from_label: a.from_label.clone(), to_label: a.to_label.clone() }),
+        grounded: view.grounded.as_ref().map(|g| GroundedDto { ability: g.ability.clone(), from_label: g.from_label.clone(), recorded: g.recorded.clone() }),
     }
 }
 
@@ -534,6 +580,8 @@ pub fn candidate_detail_dto(view: &Loaded, index: usize) -> Result<CandidateDeta
                 risk_source,
                 risk_source_text: risk_text,
                 editable_fields: s.editable_fields.iter().map(|f| f.to_string()).collect(),
+                blast_radius: s.blast_radius,
+                blast_label: blast_label(s.blast_radius),
                 params: s.params.0.clone(),
                 cost: s.cost,
                 detection_risk: s.detection_risk,
@@ -552,6 +600,8 @@ pub fn candidate_detail_dto(view: &Loaded, index: usize) -> Result<CandidateDeta
         total_cost: detail.total_cost,
         total_detection_risk: detail.total_detection_risk,
         min_reversibility: detail.min_reversibility,
+        total_blast_radius: detail.total_blast_radius,
+        blast_label: blast_label(detail.total_blast_radius),
         pareto: front.iter().any(|f| f == op),
         steps,
     })
@@ -640,8 +690,9 @@ pub fn dispatch_step(view: &mut Loaded, audit_path: &std::path::Path, candidate:
 }
 
 /// The request that starts a chained view: FROM the destination of the step that just fired, TO the
-/// same objective. Only a step that fired successfully in this very load can be chained from.
-pub fn chain_request(view: &Loaded, candidate: usize, step: usize) -> Result<(LoadRequest, AssumedStep), String> {
+/// same objective. Only a step that fired successfully in this very load can be chained from. The
+/// basis says whether that step's real output was recorded (grounded) or only assumed to work.
+pub fn chain_request(view: &Loaded, candidate: usize, step: usize) -> Result<(LoadRequest, ChainBasis), String> {
     let fired = view
         .fired_ok
         .as_ref()
@@ -655,12 +706,13 @@ pub fn chain_request(view: &Loaded, candidate: usize, step: usize) -> Result<(Lo
         to: view.to.clone(),
         max_candidates: view.max_candidates,
     };
-    let assumed = AssumedStep {
-        ability: fired.ability.clone(),
-        from_label: label_for(view, &from_node),
-        to_label: fired.to_label.clone(),
+    let from_label = label_for(view, &from_node);
+    let basis = if fired.recorded.is_empty() {
+        ChainBasis::Assumed(AssumedStep { ability: fired.ability.clone(), from_label, to_label: fired.to_label.clone() })
+    } else {
+        ChainBasis::Grounded(GroundedStep { ability: fired.ability.clone(), from_label, recorded: fired.recorded.clone() })
     };
-    Ok((req, assumed))
+    Ok((req, basis))
 }
 
 /// Runs one query in the library's query DSL and labels the result for display.
@@ -946,6 +998,7 @@ mod tests {
             cost: 1.0,
             detection_risk: 0.1,
             reversibility: 0.9,
+            blast_radius: 0.1,
             params: wbird::backends::AbilityParams::new(),
         };
         let through_cred = "cred:10.10.11.5:svc:bravo-pass";

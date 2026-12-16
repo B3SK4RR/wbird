@@ -38,14 +38,16 @@ impl AbilityParams {
     }
 }
 
-/// Static detection-risk / reversibility score. v1 is a plain lookup table per backend — not a
-/// model, not learned, just two numbers a human picked. Both in [0.0, 1.0]: detection_risk 0.0
-/// = very unlikely to be noticed, 1.0 = very likely; reversibility 0.0 = hard/impossible to
-/// clean up, 1.0 = trivially reversible.
+/// Static risk score. v1 is a plain lookup table per backend — not a model, not learned, just
+/// numbers a human picked. All in [0.0, 1.0]: detection_risk 0.0 = very unlikely to be noticed,
+/// 1.0 = very likely; reversibility 0.0 = hard/impossible to clean up, 1.0 = trivially reversible;
+/// blast_radius 0.0 = affects only its intended target, 1.0 = can reach beyond it (a service
+/// crash, an account lockout, or a real third party such as a phishing recipient).
 #[derive(Debug, Clone, Copy)]
 pub struct RiskScore {
     pub detection_risk: f64,
     pub reversibility: f64,
+    pub blast_radius: f64,
 }
 
 /// One real tool backend. The edge label `EdgeData::ability` in `crate::graph::model` (Agent 1's

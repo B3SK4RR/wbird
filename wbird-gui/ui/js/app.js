@@ -737,8 +737,11 @@ const actions = {
       f.phase = "done";
       f.ok = reply.ok;
       f.result = reply.entry;
+      f.recorded = reply.recorded;
+      f.note = reply.note;
       state.log = await loadLog();
-      toast(reply.ok ? "Fired. The command exited 0." : `Fired, but it did not succeed: ${reply.entry.outcome}`, reply.ok ? "ok" : "err");
+      const extra = reply.recorded.length ? ` ${reply.recorded.length} new fact(s) recorded in the store.` : "";
+      toast(reply.ok ? `Fired. The command exited 0.${extra}` : `Fired, but it did not succeed: ${reply.entry.outcome}`, reply.ok ? "ok" : "err");
     } catch (err) {
       stopFirePoll();
       f.phase = "refused";
@@ -749,8 +752,8 @@ const actions = {
     renderAll();
   },
 
-  // Starts a new view from the fired step's destination, assuming it worked. Only a successful
-  // fire in this very load is accepted by the backend.
+  // Starts a new view from the fired step's destination. When its output was recorded, the view reloads
+  // from the store; otherwise it assumes the step worked. Only a successful fire in this load is accepted.
   async chainFurther() {
     const f = state.fire;
     if (!f || f.phase !== "done" || !f.ok) return;
@@ -761,7 +764,9 @@ const actions = {
       state.draftFrom = "";
       state.draftTo = "";
       await applyBoot(boot);
-      toast("Chained from the fired step, assuming it succeeded.");
+      toast(boot.session?.grounded
+        ? `Chained from the fired step, reloaded from ${boot.session.grounded.recorded.length} fact(s) recorded in the store.`
+        : "Chained from the fired step, assuming it succeeded.");
     } catch (err) {
       toast(String(err), "err");
     }
