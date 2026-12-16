@@ -28,6 +28,17 @@ export function openChannel(onMessage) {
   return channel;
 }
 
+/**
+ * Listens for a native event the window itself receives (for example a file dragged onto it). Returns
+ * a function that stops listening. Outside the Tauri runtime it does nothing.
+ */
+export function onNativeEvent(name, handler) {
+  if (!hasRuntime || !T.event || typeof T.event.listen !== "function") return () => {};
+  let stop = () => {};
+  T.event.listen(name, handler).then((unlisten) => { stop = unlisten; }).catch(() => {});
+  return () => stop();
+}
+
 export async function setWindowTitle(title) {
   if (!hasRuntime || !T.window) return;
   try {

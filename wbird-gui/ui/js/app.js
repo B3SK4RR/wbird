@@ -1,6 +1,8 @@
 // wbird GUI: one state object, one delegated event handler, full re-render of the active view.
 // Every number and sentence on screen comes from the wbird library through a Tauri command.
 
+import { wireDropzone } from "./dropzone.js";
+import { placeWindowControls } from "./titlebar.js";
 import { invoke, openChannel, setWindowTitle, hasRuntime, windowControl, isWindowMaximized, onWindowResized } from "./api.js";
 import { IDLE_FIRE, applyFireEvent, fireFooterText, fireElapsedText, createRunListener } from "./fire-events.js";
 import { esc, shortPath, plural, clock, num, pad2, duration } from "./util.js";
@@ -114,6 +116,7 @@ async function applyEnvironment() {
     state.env = { os: info.os, backdrop: info.backdrop };
     document.documentElement.dataset.os = info.os;
     document.documentElement.dataset.backdrop = info.backdrop;
+    placeWindowControls(info.os);
   } catch (_) {
     // Without the environment the page keeps its opaque defaults, which is the safe fallback.
   }
@@ -127,6 +130,14 @@ async function bootstrap() {
     return;
   }
   await applyEnvironment();
+  wireDropzone({
+    onStore: (path, skipped) => {
+      if (skipped > 0) toast(`Opened the store. ${skipped} other item${skipped === 1 ? "" : "s"} ignored.`);
+      state.selected = 0;
+      return loadStore({ path, engagement: null, from: null, to: null });
+    },
+    onRejected: () => toast("Drop a .db fact store to open it", "err"),
+  });
   try {
     const boot = await invoke("bootstrap");
     await applyBoot(boot);
