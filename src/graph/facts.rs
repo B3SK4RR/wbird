@@ -3,6 +3,18 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, ToSql};
 pub struct Target {
     pub id: i64,
     pub host: String,
+    /// Amban's `targets.authorized_at`, read as-is: `Some(unix seconds)` when the operator
+    /// authorized this exact host in this engagement, `None` for a host recorded only as
+    /// discovered (for example a subdomain Amban found passively). A store with no such column
+    /// reads as `None` for every host: missing authorization is never treated as authorized.
+    pub authorized_at: Option<i64>,
+}
+
+impl Target {
+    /// True only when Amban recorded an authorization timestamp for this host.
+    pub fn is_authorized(&self) -> bool {
+        self.authorized_at.is_some()
+    }
 }
 
 pub struct Service {
@@ -162,9 +174,12 @@ fn load_scoped(conn: &Connection, eng: i64) -> Result<FactSet, String> {
     let e: &[&dyn ToSql] = &[&eng];
     Ok(FactSet {
         engagement_id: Some(eng),
-        targets: collect(conn, "SELECT id, host FROM targets WHERE engagement_id = ?1 ORDER BY id", e, |r| {
-            Ok(Target { id: r.get(0)?, host: r.get(1)? })
-        })?,
+        targets: collect(
+            conn,
+            &format!("SELECT id, host, {} FROM targets WHERE engagement_id = ?1 ORDER BY id", authorized_column(conn)?),
+            e,
+            map_target,
+        )?,
         services: collect(
             conn,
             "SELECT s.target_id, s.port, s.proto, s.canon, s.product, s.version \
@@ -197,9 +212,12 @@ fn load_unscoped(conn: &Connection) -> Result<FactSet, String> {
     let none: &[&dyn ToSql] = &[];
     Ok(FactSet {
         engagement_id: None,
-        targets: collect(conn, "SELECT id, host FROM targets ORDER BY id", none, |r| {
-            Ok(Target { id: r.get(0)?, host: r.get(1)? })
-        })?,
+        targets: collect(
+            conn,
+            &format!("SELECT id, host, {} FROM targets ORDER BY id", authorized_column(conn)?),
+            none,
+            map_target,
+        )?,
         services: collect(
             conn,
             "SELECT target_id, port, proto, canon, product, version FROM services WHERE state = 'open' ORDER BY rowid",
@@ -219,6 +237,41 @@ fn load_unscoped(conn: &Connection) -> Result<FactSet, String> {
             map_access,
         )?,
     })
+}
+
+fn map_target(r: &rusqlite::Row) -> rusqlite::Result<Target> {
+    Ok(Target { id: r.get(0)?, host: r.get(1)?, authorized_at: r.get(2)? })
+}
+
+/// The SQL expression that reads a target's authorization timestamp. A store written before
+/// `authorized_at` existed has no such column, and then every host reads as NULL (not authorized).
+fn authorized_column(conn: &Connection) -> Result<&'static str, String> {
+    let mut stmt = conn.prepare("PRAGMA table_info(targets)").map_err(|e| e.to_string())?;
+    let names = stmt.query_map([], |r| r.get::<_, String>(1)).map_err(|e| e.to_string())?;
+    for name in names {
+        if name.map_err(|e| e.to_string())? == "authorized_at" {
+            return Ok("authorized_at");
+        }
+    }
+    Ok("NULL")
+}
+
+/// Fresh, read-only check of whether the store, right now, records `host` as authorized in
+/// `engagement_id`. Reads the file again instead of trusting an earlier load, so an authorization
+/// removed after the GUI loaded is honored. Any failure to read is an `Err`, never `Ok(true)`.
+pub fn host_authorized_now(db_path: &str, engagement_id: i64, host: &str) -> Result<bool, String> {
+    let conn = open_read_only(db_path)?;
+    if !targets_are_engagement_scoped(&conn)? {
+        return Err(format!("{db_path} is a pre-engagement store; authorization cannot be scoped"));
+    }
+    let col = authorized_column(&conn)?;
+    let sql = format!("SELECT {col} FROM targets WHERE engagement_id = ?1 AND host = ?2");
+    let rows: Vec<Option<i64>> = collect(&conn, &sql, &[&engagement_id, &host], |r| r.get::<_, Option<i64>>(0))?;
+    match rows.as_slice() {
+        [] => Err(format!("{host} is not a recorded target of engagement {engagement_id}")),
+        [one] => Ok(one.is_some()),
+        _ => Err(format!("{host} appears {} times in engagement {engagement_id}", rows.len())),
+    }
 }
 
 fn map_service(r: &rusqlite::Row) -> rusqlite::Result<Service> {

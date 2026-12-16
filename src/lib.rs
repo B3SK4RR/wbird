@@ -22,8 +22,8 @@ pub use coa::{
 };
 pub use demo::run_demo;
 pub use graph::{
-    list_engagements, load_engagement_from_sqlite, load_from_sqlite, run_query, EngagementInfo, FactGraph, FactSet,
-    QueryResult,
+    host_authorized_now, list_engagements, load_engagement_from_sqlite, load_from_sqlite, run_query, EngagementInfo,
+    FactGraph, FactSet, QueryResult, Target,
 };
 pub use session::{default_objective, open_session, Session, SessionOptions, DEFAULT_MAX_CANDIDATES, MAX_DEPTH};
 pub use tui::run_interactive;

@@ -4,8 +4,8 @@ pub mod path;
 pub mod query;
 
 pub use facts::{
-    load_engagement_from_sqlite, list_engagements, load_from_sqlite, AccessLevel, Credential, EngagementInfo,
-    FactSet, Service, Target,
+    host_authorized_now, load_engagement_from_sqlite, list_engagements, load_from_sqlite, AccessLevel, Credential,
+    EngagementInfo, FactSet, Service, Target,
 };
 pub use model::{FactGraph, NodeKind};
 pub use path::shortest_path;
@@ -17,7 +17,7 @@ mod tests {
 
     fn fixture() -> FactSet {
         let mut f = FactSet::default();
-        f.targets.push(Target { id: 1, host: "10.10.11.5".into() });
+        f.targets.push(Target { id: 1, host: "10.10.11.5".into(), authorized_at: Some(1) });
         f.services.push(Service { target_id: 1, port: 22, proto: "tcp".into(), canon: "ssh".into(), product: "OpenSSH".into(), version: "8.2".into() });
         f.credentials.push(Credential { target_id: 1, principal: "admin".into(), secret: "hunter2".into(), kind: "password".into(), port: Some(22), proto: Some("tcp".into()), service: Some("ssh".into()) });
         f.access_levels.push(AccessLevel { target_id: 1, principal: "admin".into(), level: "user".into(), port: Some(22), proto: Some("tcp".into()), service: Some("ssh".into()) });
@@ -44,7 +44,7 @@ mod tests {
     #[test]
     fn bare_target_still_yields_real_backend_scored_candidates() {
         let mut f = FactSet::default();
-        f.targets.push(Target { id: 1, host: "10.10.11.99".into() });
+        f.targets.push(Target { id: 1, host: "10.10.11.99".into(), authorized_at: Some(1) });
         let g = FactGraph::from_facts(&f);
 
         let candidates = crate::coa::generate_candidates(

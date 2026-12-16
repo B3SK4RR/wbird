@@ -20,7 +20,7 @@ mod tests {
 
     fn fixture_candidates() -> Vec<crate::coa::Operation> {
         let mut f = FactSet::default();
-        f.targets.push(Target { id: 1, host: "10.10.11.5".into() });
+        f.targets.push(Target { id: 1, host: "10.10.11.5".into(), authorized_at: Some(1) });
         f.services.push(Service { target_id: 1, port: 22, proto: "tcp".into(), canon: "ssh".into(), product: "OpenSSH".into(), version: "8.2".into() });
         f.credentials.push(Credential { target_id: 1, principal: "admin".into(), secret: "hunter2".into(), kind: "password".into(), port: Some(22), proto: Some("tcp".into()), service: Some("ssh".into()) });
         f.access_levels.push(AccessLevel { target_id: 1, principal: "admin".into(), level: "user".into(), port: Some(22), proto: Some("tcp".into()), service: Some("ssh".into()) });
