@@ -111,6 +111,38 @@ run_step() {
   rm -f "$logf"
 }
 
+# best_effort LABEL cmd...  - same spinner/check UI as run_step, but a failure
+# never aborts the script and its output is not dumped: it just prints a dim
+# "skipped" line. For optional steps whose failure is expected and handled by
+# a later fallback.
+best_effort() {
+  label="$1"; shift
+  logf="$(mktemp)"
+  if [ "$USE_SPINNER" = "1" ]; then
+    "$@" >"$logf" 2>&1 &
+    pid=$!
+    SPIN_I=0
+    while kill -0 "$pid" 2>/dev/null; do
+      printf '\r  %s%s%s %s...  ' "$C_DIM" "$(spin_frame)" "$C_RESET" "$label"
+      SPIN_I=$((SPIN_I + 1))
+      sleep "$SPIN_DELAY"
+    done
+    if wait "$pid"; then status=0; else status=$?; fi
+    printf '\r\033[K'
+  else
+    printf '  -> %s...\n' "$label"
+    if "$@" >"$logf" 2>&1; then status=0; else status=$?; fi
+  fi
+
+  if [ "$status" -eq 0 ]; then
+    printf '  %s✓%s %s\n' "$C_GREEN" "$C_RESET" "$label"
+  else
+    printf '  %s·%s %s (skipped)\n' "$C_DIM" "$C_RESET" "$label"
+  fi
+  rm -f "$logf"
+  return 0
+}
+
 # --- actual install steps --------------------------------------------------
 
 rust_is_new_enough() {
@@ -141,6 +173,33 @@ ensure_c_toolchain() {
     echo "error: no supported package manager found - install a C compiler (gcc/clang) and make, then re-run this script" >&2
     exit 1
   fi
+}
+
+# ensure_gui_build_deps - best-effort install of the Tauri/webview system
+# libraries wbird-gui links against (same package lists as Tauri v2's Linux
+# prerequisites). Never exits: if this fails, the wbird-gui build attempt that
+# follows is still the arbiter, and its graceful fallback is the backstop.
+ensure_gui_build_deps() {
+  if have pkg-config && pkg-config --exists glib-2.0 webkit2gtk-4.1 javascriptcoregtk-4.1; then
+    printf '  %s✓%s wbird-gui webview libraries already present\n' "$C_GREEN" "$C_RESET"
+    return 0
+  fi
+  if have apt-get; then
+    # shellcheck disable=SC2086  # $SUDO is intentionally unquoted: empty when already root
+    best_effort "installing wbird-gui webview libraries (apt update)" $SUDO apt-get update -qq
+    # shellcheck disable=SC2086
+    best_effort "installing wbird-gui webview libraries" $SUDO apt-get install -y libwebkit2gtk-4.1-dev libglib2.0-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+  elif have dnf; then
+    # shellcheck disable=SC2086
+    best_effort "installing wbird-gui webview libraries" $SUDO dnf install -y webkit2gtk4.1-devel glib2-devel openssl-devel curl wget file libappindicator-gtk3-devel librsvg2-devel libxdo-devel
+  elif have pacman; then
+    # shellcheck disable=SC2086
+    best_effort "installing wbird-gui webview libraries" $SUDO pacman -Sy --noconfirm --needed webkit2gtk-4.1 glib2 base-devel curl wget file openssl libayatana-appindicator librsvg
+  elif have apk; then
+    # shellcheck disable=SC2086
+    best_effort "installing wbird-gui webview libraries" $SUDO apk add --no-cache build-base webkit2gtk-4.1-dev glib-dev curl wget file openssl libayatana-appindicator-dev librsvg
+  fi
+  return 0
 }
 
 RUSTUP_JUST_BOOTSTRAPPED=0
@@ -212,6 +271,7 @@ run_step "installing to /usr/local/bin/wbird" $SUDO install -m 0755 target/relea
 # webview system libraries can't link wbird-gui, and that must not take the
 # always-reliable wbird TUI install down with it. So this doesn't go through
 # run_step (which aborts the script on failure).
+ensure_gui_build_deps
 gui_log="$(mktemp)"
 printf '  -> building wbird-gui (release)...\n'
 if cargo build --release -p wbird-gui >"$gui_log" 2>&1; then
