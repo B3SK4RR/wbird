@@ -11,9 +11,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use audit::LogEntry;
-use fire::{ArmReply, Progress};
+use fire::{ArmReply, FireEvent, Progress};
 use model::{BootState, CandidateDetailDto, ChainBasis, LoadRequest, Loaded, QueryDto};
 use serde::Serialize;
+use tauri::ipc::Channel;
 use tauri::{Manager, State};
 use wbird::parse_args;
 
@@ -145,47 +146,50 @@ pub struct FireReply {
     pub note: String,
 }
 
+/// Ends a progress stream when it goes out of scope, so an early return cannot leave the stream running.
+struct StopStream(Arc<AtomicBool>);
+
+impl Drop for StopStream {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Second half of a fire: re-checks everything against the arm, writes the audit record, runs the
 /// argv in a blocking thread (so the window stays responsive), and records the result. It is async
-/// so the UI can wait on the real process without blocking the main thread.
+/// so the UI can wait on the real process without blocking the main thread. While the process runs,
+/// its progress is pushed to `on_event` (a channel), so the window never polls for it.
 #[tauri::command]
-async fn confirm_fire(shared: State<'_, Shared>, token: u64) -> Result<FireReply, String> {
+async fn confirm_fire(shared: State<'_, Shared>, token: u64, on_event: Channel<FireEvent>) -> Result<FireReply, String> {
     let plan = with_view(&shared, |v| fire::confirm(v, &shared.audit, token))?;
     let progress = Arc::new(Progress::default());
     *lock_recovering(&shared.progress) = Some(progress.clone());
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let _stop_on_exit = StopStream(stop.clone());
+    let streamer = {
+        let (progress, stop) = (progress.clone(), stop.clone());
+        std::thread::spawn(move || {
+            fire::stream_progress(&progress, &stop, fire::PROGRESS_INTERVAL, |event| {
+                // A closed window cannot receive progress, and the run itself still finishes and is recorded.
+                let _ = on_event.send(event);
+            })
+        })
+    };
 
     let argv = plan.argv.clone();
     let run_progress = progress.clone();
     let run = tauri::async_runtime::spawn_blocking(move || fire::run(&argv, &run_progress, fire::FIRE_TIMEOUT))
         .await
         .map_err(|e| format!("the runner stopped unexpectedly: {e}"))?;
+    stop.store(true, Ordering::SeqCst);
+    let _ = streamer.join();
 
     let fin = {
         let mut guard = lock_recovering(&shared.view);
         fire::finish(guard.as_mut(), &shared.audit, &plan, &run)?
     };
     Ok(FireReply { ok: fin.entry.ok, entry: fin.entry, recorded: fin.recorded, note: fin.note })
-}
-
-#[derive(Serialize)]
-pub struct FireStatus {
-    pub running: bool,
-    pub pid: Option<u32>,
-    pub elapsed_ms: u64,
-}
-
-/// Whether a fired command is running right now, with its real pid and how long it has run.
-#[tauri::command]
-fn fire_status(shared: State<'_, Shared>) -> FireStatus {
-    let progress = lock_recovering(&shared.progress).clone();
-    match progress {
-        Some(p) if p.running.load(std::sync::atomic::Ordering::SeqCst) => {
-            let pid = p.pid.load(std::sync::atomic::Ordering::SeqCst);
-            let started = p.started_ms.load(std::sync::atomic::Ordering::SeqCst);
-            FireStatus { running: true, pid: (pid != 0).then_some(pid), elapsed_ms: fire::now_ms().saturating_sub(started) }
-        }
-        _ => FireStatus { running: false, pid: None, elapsed_ms: 0 },
-    }
 }
 
 /// "Chain further": starts a new view FROM the destination of a step that just fired successfully.
@@ -298,7 +302,6 @@ fn main() {
             arm_fire,
             cancel_fire,
             confirm_fire,
-            fire_status,
             chain_from_step,
             run_query,
             app_info
