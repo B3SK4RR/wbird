@@ -734,3 +734,38 @@ html[data-backdrop="native"] .view { background-color: var(--bg-0); background-i
   .sweep i { left: 30%; }
   .skel::after { animation: none; transform: none; opacity: 0.5; }
 }
+
+/* Drop target: a full-window overlay with a dashed border that marches while a drag is over the window. */
+.dropzone {
+  position: fixed; inset: 0; z-index: 60; pointer-events: none;
+  display: grid; place-items: center;
+  background: rgba(8, 12, 18, 0.62);
+  animation: dz-in 160ms ease-out;
+}
+.dropzone[hidden] { display: none; }
+.dropzone[data-state="other"] { background: rgba(40, 14, 16, 0.6); }
+.dz-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.dz-line {
+  fill: none; stroke: var(--accent, #7aa2ff); stroke-width: 2;
+  stroke-dasharray: 10 8; animation: dz-march 0.7s linear infinite;
+}
+.dropzone[data-state="other"] .dz-line { stroke: var(--danger, #ff6b6b); }
+.dz-text {
+  position: relative; margin: 0; font-size: 15px; letter-spacing: 0.01em;
+  color: var(--text, #e8edf4); background: rgba(12, 17, 23, 0.85);
+  padding: 10px 16px; border-radius: 10px; box-shadow: var(--rim);
+}
+@keyframes dz-march { to { stroke-dashoffset: -18; } }
+@keyframes dz-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .dz-line, .dropzone { animation: none; }
+}
+
+/* Window controls follow the platform. macOS leads the bar with round traffic lights; elsewhere they sit
+   at the end, right-aligned. The macOS look is not verified here: no macOS display was available. */
+html[data-titlebar="start"] .win-controls { order: -1; border-left: 0; margin: 0 14px 0 4px; padding: 0; gap: 8px; }
+html[data-titlebar="start"] .win-btn { width: 12px; height: 12px; min-width: 12px; padding: 0; border-radius: 50%; }
+html[data-titlebar="start"] .win-btn svg { display: none; }
+html[data-titlebar="start"] [data-action="win-minimize"] { background: #febc2e; }
+html[data-titlebar="start"] [data-action="win-maximize"] { background: #28c840; }
+html[data-titlebar="start"] [data-action="win-close"] { background: #ff5f57; }
