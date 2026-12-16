@@ -123,7 +123,7 @@ button, input, select { font: inherit; color: inherit; }
   appearance: none; border: 0; background: transparent; cursor: pointer; position: relative; z-index: 1;
   padding: 7px 13px; border-radius: 8px; color: var(--text-2); font-weight: 500; font-size: 13px;
   display: inline-flex; align-items: center; gap: 7px; white-space: nowrap;
-  transition: color 120ms var(--ease);
+  transition: color 180ms var(--ease);
 }
 .tab:hover { color: var(--text); background: rgba(255, 255, 255, 0.03); }
 .tab[aria-selected="true"] { color: var(--accent-strong); }
@@ -217,12 +217,18 @@ button, input, select { font: inherit; color: inherit; }
   appearance: none; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
   padding: 7px 13px; border-radius: 8px; font-size: 12.5px; font-weight: 500; color: var(--text);
   background: var(--bg-3); border: 1px solid var(--line-strong); box-shadow: var(--inset-hi);
-  transition: border-color 150ms var(--ease), background-color 150ms var(--ease), color 150ms var(--ease), transform 120ms var(--ease);
+  transition: border-color 180ms var(--ease), background-color 180ms var(--ease), color 180ms var(--ease), box-shadow 180ms var(--ease);
   white-space: nowrap;
 }
 .btn:hover { border-color: var(--accent-line); background: var(--bg-4); }
-.btn:active { transform: translateY(1px); }
 .btn:disabled { opacity: 0.45; cursor: default; transform: none; border-color: var(--line); }
+.btn.ghost:hover { color: var(--text); border-color: var(--line-strong); background: rgba(255, 255, 255, 0.04); }
+.btn.danger:hover { color: var(--danger); border-color: rgba(255, 107, 122, 0.55); background: var(--danger-soft); }
+.btn.primary:hover { box-shadow: 0 0 0 1px rgba(127, 247, 222, 0.6), 0 10px 26px -10px rgba(57, 230, 194, 0.9); }
+.select { transition: border-color 180ms var(--ease), box-shadow 180ms var(--ease); }
+.select:hover { border-color: var(--accent-line); }
+.select:focus-visible { border-color: var(--accent-line); }
+.flash-err { border-color: rgba(255, 107, 122, 0.7) !important; box-shadow: 0 0 0 3px var(--danger-soft) !important; }
 .btn.primary { background: var(--accent); color: #04211b; border-color: transparent; font-weight: 600; box-shadow: 0 0 0 1px rgba(57, 230, 194, 0.5), 0 8px 22px -10px rgba(57, 230, 194, 0.8); }
 .btn.primary:hover { background: var(--accent-strong); border-color: transparent; }
 .btn.ghost { background: transparent; box-shadow: none; }
