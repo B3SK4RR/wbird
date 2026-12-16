@@ -3,7 +3,7 @@
 
 import { invoke, setWindowTitle, hasRuntime, windowControl, isWindowMaximized, onWindowResized } from "./api.js";
 import { esc, shortPath, plural, clock, num, pad2 } from "./util.js";
-import { mountWorking } from "./spinner.js";
+import { skeletonFor } from "./views/skeleton.js";
 import * as candidatesView from "./views/candidates.js";
 import * as chainView from "./views/chain.js";
 import * as factsView from "./views/facts.js";
@@ -52,15 +52,6 @@ export const state = {
 
 const $ = (sel) => document.querySelector(sel);
 const viewEl = () => $("#view");
-
-let stopWorking = null;
-
-function setWorking(on) {
-  if (!on && stopWorking) {
-    stopWorking();
-    stopWorking = null;
-  }
-}
 
 // ---------- toasts ----------
 
@@ -139,6 +130,8 @@ async function applyBoot(boot) {
   stopFireTimers();
   if (count > 0) await ensureDetail(state.selected);
   renderAll();
+  // The real view arrives in the place its skeleton held, and springs in to settle there.
+  enterView();
   setTitle();
 }
 
@@ -383,10 +376,8 @@ function renderViewInner() {
   const el = viewEl();
   const b = state.boot;
 
-  setWorking(false);
   if (state.loading) {
-    el.innerHTML = '<div class="working-host"></div>';
-    stopWorking = mountWorking(el.firstElementChild);
+    el.innerHTML = skeletonFor(state.tab);
     return;
   }
 
