@@ -3,6 +3,7 @@
 
 import { esc, num, pad2, plural } from "../util.js";
 import { emptyPanel } from "./common.js";
+import { chainLoadingSkeleton } from "./skeleton.js";
 
 function node(label, sub, i, kind) {
   return `
@@ -42,7 +43,7 @@ export function render(ctx) {
   }
   const detail = state.details.get(state.selected);
   if (!detail || detail.index !== state.selected) {
-    return `<div class="chain-layout">${emptyPanel("Chain", "Loading the selected chain...")}</div>`;
+    return chainLoadingSkeleton();
   }
 
   const rows = [];

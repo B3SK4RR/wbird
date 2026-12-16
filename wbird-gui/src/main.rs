@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use audit::LogEntry;
 use fire::{ArmReply, Progress};
-use model::{AssumedStep, BootState, CandidateDetailDto, LoadRequest, Loaded, QueryDto};
+use model::{BootState, CandidateDetailDto, ChainBasis, LoadRequest, Loaded, QueryDto};
 use serde::Serialize;
-use tauri::State;
+use tauri::{Manager, State};
 use wbird::parse_args;
 
 /// Path used when none is given on the command line: the repo's bundled fixture, resolved at
@@ -42,8 +42,8 @@ fn lock_recovering<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Loads a store, replaces the live view, and returns what the UI needs to render it. A failed
 /// load clears the live view so stale candidates can never be shown against a new store. Every
 /// load starts a new generation, which invalidates any armed step from the previous one.
-fn load_into(shared: &Shared, req: &LoadRequest, assumed: Option<AssumedStep>) -> BootState {
-    let (boot, view) = model::load_with(req, assumed);
+fn load_into(shared: &Shared, req: &LoadRequest, basis: ChainBasis) -> BootState {
+    let (boot, view) = model::load_with(req, basis);
     let mut guard = lock_recovering(&shared.view);
     let generation = guard.as_ref().map_or(0, |v| v.generation) + 1;
     *guard = view.map(|mut v| {
@@ -59,7 +59,7 @@ fn nonempty(s: Option<String>) -> Option<String> {
 
 #[tauri::command]
 fn bootstrap(shared: State<'_, Shared>) -> BootState {
-    load_into(&shared, &shared.defaults, None)
+    load_into(&shared, &shared.defaults, ChainBasis::Fresh)
 }
 
 #[tauri::command]
@@ -78,7 +78,7 @@ fn load_store(
         to: nonempty(to),
         max_candidates: model::cap_from_ipc(max_candidates),
     };
-    load_into(&shared, &req, None)
+    load_into(&shared, &req, ChainBasis::Fresh)
 }
 
 #[tauri::command]
@@ -136,6 +136,10 @@ fn cancel_fire(shared: State<'_, Shared>) -> Result<(), String> {
 pub struct FireReply {
     pub entry: LogEntry,
     pub ok: bool,
+    /// The rows written to the store from this run's output. Empty when none were recognized.
+    pub recorded: Vec<String>,
+    /// One plain-language sentence on what was recognized, or why the step is chained as assumed.
+    pub note: String,
 }
 
 /// Second half of a fire: re-checks everything against the arm, writes the audit record, runs the
@@ -153,11 +157,11 @@ async fn confirm_fire(shared: State<'_, Shared>, token: u64) -> Result<FireReply
         .await
         .map_err(|e| format!("the runner stopped unexpectedly: {e}"))?;
 
-    let entry = {
+    let fin = {
         let mut guard = lock_recovering(&shared.view);
         fire::finish(guard.as_mut(), &shared.audit, &plan, &run)?
     };
-    Ok(FireReply { ok: entry.ok, entry })
+    Ok(FireReply { ok: fin.entry.ok, entry: fin.entry, recorded: fin.recorded, note: fin.note })
 }
 
 #[derive(Serialize)]
@@ -182,11 +186,12 @@ fn fire_status(shared: State<'_, Shared>) -> FireStatus {
 }
 
 /// "Chain further": starts a new view FROM the destination of a step that just fired successfully.
-/// The new candidates assume that step worked. Its result is not parsed into new facts.
+/// When the step's output was recorded in the store, the view reloads from the store, so its
+/// candidates reflect those facts. Otherwise the view assumes the step worked.
 #[tauri::command]
 fn chain_from_step(shared: State<'_, Shared>, candidate: usize, step: usize) -> Result<BootState, String> {
-    let (req, assumed) = with_view(&shared, |v| model::chain_request(v, candidate, step))?;
-    Ok(load_into(&shared, &req, Some(assumed)))
+    let (req, basis) = with_view(&shared, |v| model::chain_request(v, candidate, step))?;
+    Ok(load_into(&shared, &req, basis))
 }
 
 #[tauri::command]
@@ -226,6 +231,29 @@ fn default_request() -> Result<LoadRequest, String> {
     })
 }
 
+/// Asks the OS for a translucent backdrop behind the window's transparent edges. The app's own panels
+/// are opaque, so the backdrop only shows at the outer shell. Each platform's call is best-effort: a
+/// failure is ignored, because a window without the effect is still a fully working window.
+/// Linux has no backdrop API in `window-vibrancy` (every call returns `UnsupportedPlatform`), so it
+/// is not called there; the compositor decides what, if anything, shows behind the window.
+fn apply_native_backdrop(window: &tauri::WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    {
+        // Mica is the Windows 11 backdrop. Windows 10 has no Mica, so fall back to acrylic there.
+        if window_vibrancy::apply_mica(window, Some(true)).is_err() {
+            let _ = window_vibrancy::apply_acrylic(window, Some((12, 15, 20, 150)));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window_vibrancy::apply_vibrancy(window, window_vibrancy::NSVisualEffectMaterial::HudWindow, None, None);
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = window;
+    }
+}
+
 fn main() {
     let defaults = match default_request() {
         Ok(r) => r,
@@ -237,6 +265,12 @@ fn main() {
 
     tauri::Builder::default()
         .manage(Shared { view: Mutex::new(None), defaults, audit: audit_path(), progress: Mutex::new(None) })
+        .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                apply_native_backdrop(&window);
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             bootstrap,
             load_store,

@@ -20,7 +20,7 @@ impl Ability for EvilClippy {
     }
 
     fn risk(&self) -> RiskScore {
-        RiskScore { detection_risk: 0.5, reversibility: 1.0 }
+        RiskScore { detection_risk: 0.5, reversibility: 1.0, blast_radius: 0.2 }
     }
 }
 

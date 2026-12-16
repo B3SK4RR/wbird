@@ -62,9 +62,9 @@ mod tests {
     #[test]
     fn choke_points_finds_a_shared_edge_across_hand_built_candidates() {
         let params = crate::backends::AbilityParams::new();
-        let shared = OperationStep { from: "a".into(), to: "b".into(), ability: "x".into(), cost: 1.0, detection_risk: 0.1, reversibility: 0.9, params: params.clone() };
-        let only_in_one = OperationStep { from: "b".into(), to: "c".into(), ability: "y".into(), cost: 1.0, detection_risk: 0.1, reversibility: 0.9, params: params.clone() };
-        let only_in_two = OperationStep { from: "b".into(), to: "d".into(), ability: "z".into(), cost: 1.0, detection_risk: 0.1, reversibility: 0.9, params };
+        let shared = OperationStep { from: "a".into(), to: "b".into(), ability: "x".into(), cost: 1.0, detection_risk: 0.1, reversibility: 0.9, blast_radius: 0.2, params: params.clone() };
+        let only_in_one = OperationStep { from: "b".into(), to: "c".into(), ability: "y".into(), cost: 1.0, detection_risk: 0.1, reversibility: 0.9, blast_radius: 0.2, params: params.clone() };
+        let only_in_two = OperationStep { from: "b".into(), to: "d".into(), ability: "z".into(), cost: 1.0, detection_risk: 0.1, reversibility: 0.9, blast_radius: 0.2, params };
         let op1 = Operation::from_steps(vec![shared.clone(), only_in_one]);
         let op2 = Operation::from_steps(vec![shared.clone(), only_in_two]);
         let points = choke_points(&[op1, op2]);
@@ -87,4 +87,39 @@ mod tests {
         assert_eq!(derivation(&g, "cred:10.10.11.5:admin:hunter2"), Some("admin (password)".to_string()));
         assert_eq!(derivation(&g, "nonexistent"), None);
     }
+
+    #[test]
+    fn blast_radius_adds_up_along_a_chain_like_detection_risk() {
+        let step = |b: f64| OperationStep { from: "a".into(), to: "b".into(), ability: "x".into(), cost: 1.0, detection_risk: 0.1, reversibility: 0.9, blast_radius: b, params: crate::backends::AbilityParams::new() };
+        let op = Operation::from_steps(vec![step(0.2), step(0.9)]);
+        assert!((op.total_blast_radius - 1.1).abs() < 1e-9, "{}", op.total_blast_radius);
+    }
+
+    #[test]
+    fn blast_labels_split_at_thirds() {
+        use risk_table::blast_label;
+        assert_eq!(blast_label(0.0), "quiet");
+        assert_eq!(blast_label(0.2), "quiet");
+        assert_eq!(blast_label(0.5), "noticeable");
+        assert_eq!(blast_label(0.7), "loud");
+        assert_eq!(blast_label(1.0), "loud");
+    }
+
+    #[test]
+    fn every_registered_backend_declares_a_blast_radius_in_range() {
+        for b in crate::backends::registry() {
+            let r = b.risk();
+            assert!((0.0..=1.0).contains(&r.blast_radius), "{} has blast {}", b.id(), r.blast_radius);
+        }
+    }
+
+    #[test]
+    fn reach_outside_the_target_is_loud_and_lookups_are_quiet() {
+        use risk_table::{blast_label, edge_risk};
+        assert_eq!(blast_label(edge_risk("set_spearphish").2), "loud", "a phishing send reaches a real person");
+        assert_eq!(blast_label(edge_risk("gophish_launch_campaign").2), "loud");
+        assert_eq!(blast_label(edge_risk("searchsploit_lookup").2), "quiet");
+        assert_eq!(blast_label(edge_risk("has_service").2), "quiet", "an observed-fact edge acts on nothing");
+    }
 }
+

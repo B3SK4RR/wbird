@@ -19,7 +19,7 @@ impl Ability for Evilginx2 {
     }
 
     fn risk(&self) -> RiskScore {
-        RiskScore { detection_risk: 0.4, reversibility: 1.0 }
+        RiskScore { detection_risk: 0.4, reversibility: 1.0, blast_radius: 1.0 }
     }
 }
 
