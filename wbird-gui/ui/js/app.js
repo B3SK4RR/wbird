@@ -2,7 +2,7 @@
 // Every number and sentence on screen comes from the wbird library through a Tauri command.
 
 import { invoke, setWindowTitle, hasRuntime, windowControl, isWindowMaximized, onWindowResized } from "./api.js";
-import { esc, shortPath, plural, clock } from "./util.js";
+import { esc, shortPath, plural, clock, num, pad2 } from "./util.js";
 import { mountWorking } from "./spinner.js";
 import * as candidatesView from "./views/candidates.js";
 import * as chainView from "./views/chain.js";
@@ -11,6 +11,7 @@ import * as dispatchView from "./views/dispatch.js";
 import * as engagementsView from "./views/engagements.js";
 import { openStoreForm } from "./views/common.js";
 import { applyTabSelection } from "./tabs.js";
+import { createPalette } from "./palette/palette.js";
 
 const TABS = ["candidates", "chain", "facts", "dispatch", "engagements"];
 const TAB_LABEL = {
@@ -476,26 +477,12 @@ const actions = {
     await select(Number(el.dataset.index));
   },
 
-  async regenerate() {
-    const from = state.draftFrom.trim();
-    const to = state.draftTo.trim();
-    await loadStore({
-      path: state.boot.store.path,
-      engagement: state.boot.session?.engagement_id ?? null,
-      from: from || null,
-      to: to || null,
-    });
-    toast("Candidates regenerated");
+  regenerate() {
+    return regenerate();
   },
 
-  async switchEngagement(el) {
-    const id = Number(el.dataset.id);
-    if (state.boot?.engagements.find((e) => e.id === id)?.active) return;
-    state.draftFrom = "";
-    state.draftTo = "";
-    state.selected = 0;
-    await loadStore({ path: state.boot.store.path, engagement: id });
-    toast(`Switched to engagement #${id}`);
+  switchEngagement(el) {
+    return switchEngagementTo(Number(el.dataset.id));
   },
 
   async openStore() {
@@ -538,39 +525,16 @@ const actions = {
     }
   },
 
-  async dispatch(el) {
-    const step = Number(el.closest("[data-step]")?.dataset.step);
-    try {
-      const entry = await invoke("dispatch_step", { candidate: state.selected, step });
-      state.log = await loadLog();
-      toast(entry.ok ? "Command line built. Nothing was executed." : "Dispatch reported an error", entry.ok ? "ok" : "err");
-      renderAll();
-    } catch (err) {
-      toast(String(err), "err");
-    }
+  dispatch(el) {
+    return buildStep(Number(el.closest("[data-step]")?.dataset.step));
   },
 
   // Arming is the first deliberate interaction. The backend runs the full gate against a fresh read
   // of the store, and only then issues a token. Nothing executes here.
-  async fireArm(el) {
+  fireArm(el) {
     const step = Number(el.closest("[data-step]")?.dataset.step);
     if (Number.isNaN(step)) return;
-    const candidate = state.selected;
-    try {
-      const reply = await invoke("arm_fire", { candidate, step });
-      if (reply.armed) {
-        state.fire = { candidate, step, phase: "armed", token: reply.token, expiresAt: reply.expires_at_ms, command: reply.gate.command ?? "", hosts: reply.gate.hosts };
-        startArmTimer();
-        toast("Armed. Confirm fire to run this exact command.");
-      } else {
-        state.fire = { candidate, step, phase: "refused", reason: reply.gate.reason, command: reply.gate.command ?? "" };
-        toast(reply.gate.reason, "err");
-      }
-      state.log = await loadLog();
-    } catch (err) {
-      toast(String(err), "err");
-    }
-    renderAll();
+    return armStep(step);
   },
 
   fireCancel() {
@@ -716,6 +680,161 @@ async function syncMaximizeButton() {
 }
 onWindowResized(syncMaximizeButton);
 
+/** Regenerates the candidates for the draft objective. Same command as the Regenerate button. */
+async function regenerate() {
+  const from = state.draftFrom.trim();
+  const to = state.draftTo.trim();
+  await loadStore({
+    path: state.boot.store.path,
+    engagement: state.boot.session?.engagement_id ?? null,
+    from: from || null,
+    to: to || null,
+  });
+  toast("Candidates regenerated");
+}
+
+async function switchEngagementTo(id) {
+  if (state.boot?.engagements.find((e) => e.id === id)?.active) return;
+  state.draftFrom = "";
+  state.draftTo = "";
+  state.selected = 0;
+  await loadStore({ path: state.boot.store.path, engagement: id });
+  toast(`Switched to engagement #${id}`);
+}
+
+/** Builds one step's command line through the backend. Nothing is executed. */
+async function buildStep(step) {
+  try {
+    const entry = await invoke("dispatch_step", { candidate: state.selected, step });
+    state.log = await loadLog();
+    toast(entry.ok ? "Command line built. Nothing was executed." : "Dispatch reported an error", entry.ok ? "ok" : "err");
+    renderAll();
+  } catch (err) {
+    toast(String(err), "err");
+  }
+}
+
+/** Asks the backend gate to arm one step of the selected candidate. Nothing runs here. */
+async function armStep(step) {
+  const candidate = state.selected;
+  try {
+    const reply = await invoke("arm_fire", { candidate, step });
+    if (reply.armed) {
+      state.fire = { candidate, step, phase: "armed", token: reply.token, expiresAt: reply.expires_at_ms, command: reply.gate.command ?? "", hosts: reply.gate.hosts };
+      startArmTimer();
+      toast("Armed. Confirm fire to run this exact command.");
+    } else {
+      state.fire = { candidate, step, phase: "refused", reason: reply.gate.reason, command: reply.gate.command ?? "" };
+      toast(reply.gate.reason, "err");
+    }
+    state.log = await loadLog();
+  } catch (err) {
+    toast(String(err), "err");
+  }
+  renderAll();
+}
+
+// ---------- command palette ----------
+
+const TAB_SHORTCUT_LABEL = TABS.map((_, i) => `ctrl+${i + 1}`);
+
+/**
+ * Every command the palette offers right now. Each `run` calls the same function the matching button
+ * calls, so a palette command is never a separate code path. Fire commands appear only in the states
+ * where the backend would accept them.
+ */
+function paletteCommands() {
+  const cmds = [];
+  const add = (id, group, label, run, { hint = "", keywords = "" } = {}) => cmds.push({ id, group, label, run, hint, keywords });
+  const b = state.boot;
+  const session = b?.session ?? null;
+  const detail = state.details.get(state.selected) ?? null;
+
+  TABS.forEach((t, i) => add(`tab-${t}`, "View", `Go to ${TAB_LABEL[t]}`, () => setTab(t), { hint: TAB_SHORTCUT_LABEL[i], keywords: "tab view" }));
+  add("about", "App", "About wbird", () => actions.aboutOpen(), { keywords: "version" });
+  add("win-min", "Window", "Minimize window", () => actions.winMinimize());
+  add("win-max", "Window", "Maximize or restore window", () => actions.winMaximize());
+
+  if (b?.store.state === "ok") {
+    add("reload-store", "Store", "Reload fact store", () => loadStore({ path: state.boot.store.path, engagement: state.boot.session?.engagement_id ?? null }), { keywords: "refresh read" });
+    add("reload-log", "Store", "Reload dispatch log", async () => {
+      state.log = await loadLog();
+      renderAll();
+    }, { keywords: "audit records" });
+  }
+
+  if (session && session.candidates.length) {
+    add("regenerate", "Candidates", "Regenerate candidates", () => regenerate(), { keywords: "from to objective rebuild" });
+    add("sort-cost", "Candidates", "Sort by cost", () => setSort("cost"), { keywords: "order" });
+    add("sort-risk", "Candidates", "Sort by detection risk", () => setSort("risk"), { keywords: "order" });
+    add("sort-rev", "Candidates", "Sort by reversibility", () => setSort("rev"), { keywords: "order" });
+    add("pareto", "Candidates", state.paretoOnly ? "Show every candidate" : "Show Pareto front only", () => {
+      state.paretoOnly = !state.paretoOnly;
+      renderView();
+    });
+    session.candidates.forEach((c) => {
+      add(`cand-${c.index}`, "Candidates", `Open candidate #${pad2(c.index + 1)}`, () => select(c.index), {
+        hint: `cost ${num(c.total_cost)}`,
+        keywords: c.techniques.join(" "),
+      });
+    });
+
+    if (detail && detail.index === state.selected) {
+      detail.steps.forEach((step) => {
+        const n = step.index + 1;
+        add(`build-${step.index}`, "Technique", `Build command line: step ${n} ${step.ability}`, () => buildStep(step.index), {
+          hint: "nothing executed",
+          keywords: "dispatch",
+        });
+        const f = state.fire;
+        const armedHere = f && f.candidate === state.selected && f.step === step.index && f.phase === "armed";
+        if (step.fire.fire_offered && !armedHere) {
+          add(`arm-${step.index}`, "Fire", `Arm live fire: step ${n} ${step.ability}`, () => armStep(step.index), {
+            hint: step.fire.hosts.join(", "),
+            keywords: "execute run authorized",
+          });
+        }
+      });
+    }
+  }
+
+  if (state.fire?.phase === "armed") {
+    add("confirm-fire", "Fire", `Confirm fire: step ${state.fire.step + 1}`, () => actions.fireConfirm(), { hint: "runs once", keywords: "execute run" });
+    add("disarm-fire", "Fire", "Disarm fire", () => actions.fireCancel(), { keywords: "cancel" });
+  }
+  if (state.fire?.phase === "done" && state.fire.ok) {
+    add("chain-fire", "Fire", `Chain further from step ${state.fire.step + 1}`, () => actions.chainFurther(), { keywords: "continue next" });
+  }
+
+  if (b?.engagements?.length) {
+    b.engagements.forEach((e) => {
+      add(`eng-${e.id}`, "Engagement", `Switch to engagement #${e.id}${e.label ? ` ${e.label}` : ""}`, () => switchEngagementTo(e.id), {
+        hint: e.active ? "active" : "",
+        keywords: "engagement load",
+      });
+    });
+  }
+
+  add("reveal", "Facts", state.reveal ? "Hide secrets" : "Reveal secrets", () => actions.toggleReveal(), { keywords: "credential password" });
+  return cmds;
+}
+
+/** Changes the candidate sort. Same effect as the Sort dropdown. */
+function setSort(key) {
+  state.sort = key;
+  renderView();
+}
+
+async function runPaletteCommand(command) {
+  try {
+    await command.run();
+  } catch (err) {
+    toast(String(err), "err");
+  }
+}
+
+const palette = createPalette({ root: $("#palette"), getCommands: paletteCommands, onRun: runPaletteCommand });
+
 function setTab(name) {
   if (!TABS.includes(name) || name === state.tab) return;
   state.tab = name;
@@ -785,7 +904,18 @@ document.addEventListener("input", (event) => {
   }
 });
 
+// Cmd+K / Ctrl+K opens the command palette from anywhere, including inside a field. It is listened
+// for in the capture phase so no view handler gets the key first.
+document.addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    palette.toggle();
+  }
+}, true);
+
 document.addEventListener("keydown", async (event) => {
+  // While the palette is open it owns the keyboard; its own input handles every key.
+  if (palette.isOpen()) return;
   const target = event.target;
   if (event.key === "Enter" && target.dataset?.enter === "save-field") {
     event.preventDefault();

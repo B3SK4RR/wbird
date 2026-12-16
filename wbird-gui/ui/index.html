@@ -77,6 +77,27 @@
     </div>
   </dialog>
 
+  <div class="palette-layer" id="palette" hidden>
+    <div class="palette" role="dialog" aria-modal="true" aria-label="Command palette">
+      <div class="palette-field">
+        <span class="palette-prompt" aria-hidden="true">&gt;</span>
+        <input id="paletteInput" class="palette-input" type="text" spellcheck="false" autocomplete="off"
+          role="combobox" aria-expanded="true" aria-controls="paletteList" aria-autocomplete="list"
+          placeholder="Type a command, a tab, or an engagement" aria-label="Command">
+        <kbd class="palette-kbd">esc</kbd>
+      </div>
+      <ul class="palette-list" id="paletteList" role="listbox" aria-label="Commands"></ul>
+      <p class="palette-empty" id="paletteEmpty" hidden>No command matches that.</p>
+      <footer class="palette-foot">
+        <span><kbd>↑</kbd><kbd>↓</kbd> move</span>
+        <span><kbd>↵</kbd> run</span>
+        <span><kbd>esc</kbd> close</span>
+        <span class="palette-foot-spacer"></span>
+        <span>ctrl/cmd + k</span>
+      </footer>
+    </div>
+  </div>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script type="module" src="js/app.js"></script>
