@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 /// Parameters an operator (or a COA candidate) supplies to an Ability, by name. Deliberately a
 /// plain string map, not a typed struct per backend — `editable_fields` is what lets the TUI
 /// know which keys a given backend actually uses.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AbilityParams(pub BTreeMap<String, String>);
 
 impl AbilityParams {
@@ -64,4 +64,53 @@ pub trait Ability {
     fn editable_fields(&self) -> &'static [&'static str];
     /// Static v1 lookup-table score. Not computed from params — same for every call.
     fn risk(&self) -> RiskScore;
+}
+
+/// Every backend this binary knows how to task, in one place. This is what turns an abstract
+/// `EdgeData::ability` string into something that can actually build a real command line —
+/// add a backend module above, then one line here, and dispatch/risk-scoring see it immediately.
+pub fn registry() -> Vec<Box<dyn Ability>> {
+    vec![
+        Box::new(metasploit::Metasploit),
+        Box::new(searchsploit::Searchsploit),
+        Box::new(nuclei::Nuclei),
+        Box::new(impacket::ImpacketSecretsdump),
+        Box::new(netexec::NetExec),
+        Box::new(hashcat::Hashcat),
+        Box::new(ligolo::LigoloAgent),
+        Box::new(bloodhound::BloodHoundCollect),
+        Box::new(set::Set),
+        Box::new(gophish::Gophish),
+        Box::new(evilginx2::Evilginx2),
+        Box::new(phishery::Phishery),
+        Box::new(evilclippy::EvilClippy),
+        Box::new(shellforge::ShellForge),
+        Box::new(scarecrow::ScareCrow),
+        Box::new(export::ReportExport),
+    ]
+}
+
+/// Looks up one backend by its `id()`. None means the ability string doesn't match any
+/// registered backend — e.g. it was hand-edited to something custom in the TUI.
+pub fn find(id: &str) -> Option<Box<dyn Ability>> {
+    registry().into_iter().find(|a| a.id() == id)
+}
+
+#[cfg(test)]
+mod registry_tests {
+    use super::*;
+
+    #[test]
+    fn every_backend_resolves_by_its_own_id() {
+        for backend in registry() {
+            let id = backend.id();
+            let found = find(id).unwrap_or_else(|| panic!("registry entry '{id}' doesn't resolve via find()"));
+            assert_eq!(found.id(), id);
+        }
+    }
+
+    #[test]
+    fn unknown_ability_id_resolves_to_none() {
+        assert!(find("not_a_real_ability").is_none());
+    }
 }

@@ -1,8 +1,8 @@
 pub mod app;
 pub mod ui;
 
-pub use app::{App, Dispatched};
-pub use ui::draw;
+pub use app::{App, Dispatched, EditTarget};
+pub use ui::{draw, UiState};
 
 #[cfg(test)]
 mod tests {
@@ -37,21 +37,67 @@ mod tests {
         let backend = TestBackend::new(80, 24);
         let mut terminal = Terminal::new(backend).unwrap();
 
+        let ui_state = UiState::default();
+
         app.select_next();
         assert_eq!(app.selected, 1);
-        terminal.draw(|f| draw(f, &app)).unwrap();
+        terminal.draw(|f| draw(f, &app, &ui_state)).unwrap();
 
         app.start_edit();
         for c in "custom_ability".chars() {
             app.push_edit_char(c);
         }
         app.commit_edit().unwrap();
-        terminal.draw(|f| draw(f, &app)).unwrap();
+        terminal.draw(|f| draw(f, &app, &ui_state)).unwrap();
 
         app.dispatch_selected();
-        terminal.draw(|f| draw(f, &app)).unwrap();
+        terminal.draw(|f| draw(f, &app, &ui_state)).unwrap();
 
         assert_eq!(app.dispatch_log.len(), 1);
         assert_eq!(app.dispatch_log[0].ability, "custom_ability");
+    }
+
+    /// Resolving a real registered ability (not a hand-typed custom one) must produce a real
+    /// built command line in the dispatch log's outcome, not just the mock echo this used to be.
+    #[test]
+    fn dispatch_resolves_a_real_backend_and_records_its_built_command() {
+        let candidates = fixture_candidates();
+        let mut app = App::new(candidates);
+        app.start_edit();
+        for c in "searchsploit_lookup".chars() {
+            app.push_edit_char(c);
+        }
+        app.commit_edit().unwrap();
+
+        // now that the ability resolves to a real registered backend, cycle to its one
+        // declared field ("query") and set it, exercising the Mythic-style per-field editing
+        // path, not just the ability-rename path.
+        app.cycle_edit_target();
+        app.start_edit();
+        for c in "OpenSSH 8.2".chars() {
+            app.push_edit_char(c);
+        }
+        app.commit_edit().unwrap();
+
+        app.dispatch_selected();
+        let last = app.dispatch_log.last().unwrap();
+        assert_eq!(last.ability, "searchsploit_lookup");
+        assert_eq!(last.outcome, "searchsploit --disable-colour OpenSSH 8.2");
+    }
+
+    /// An empty candidate list must never panic any App method — this is what main.rs relies on
+    /// when the operator's chosen objective has no path to it yet.
+    #[test]
+    fn empty_candidates_never_panics() {
+        let mut app = App::new(vec![]);
+        app.select_next();
+        app.select_prev();
+        app.focus_next_step();
+        app.focus_prev_step();
+        app.cycle_edit_target();
+        app.start_edit();
+        assert!(!app.editing, "start_edit on an empty app must not enter edit mode");
+        app.dispatch_selected();
+        assert!(app.dispatch_log.is_empty());
     }
 }

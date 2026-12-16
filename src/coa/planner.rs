@@ -61,6 +61,7 @@ fn dfs(
             cost: edge.weight().cost,
             detection_risk,
             reversibility,
+            params: crate::backends::AbilityParams::new(),
         });
         dfs(g, next, goal, out_of_scope, depth_left - 1, visited, path, results);
         path.pop();
