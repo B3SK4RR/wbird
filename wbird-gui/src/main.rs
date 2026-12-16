@@ -13,7 +13,7 @@ use audit::LogEntry;
 use fire::{ArmReply, Progress};
 use model::{AssumedStep, BootState, CandidateDetailDto, LoadRequest, Loaded, QueryDto};
 use serde::Serialize;
-use tauri::State;
+use tauri::{Manager, State};
 use wbird::parse_args;
 
 /// Path used when none is given on the command line: the repo's bundled fixture, resolved at
@@ -226,6 +226,29 @@ fn default_request() -> Result<LoadRequest, String> {
     })
 }
 
+/// Asks the OS for a translucent backdrop behind the window's transparent edges. The app's own panels
+/// are opaque, so the backdrop only shows at the outer shell. Each platform's call is best-effort: a
+/// failure is ignored, because a window without the effect is still a fully working window.
+/// Linux has no backdrop API in `window-vibrancy` (every call returns `UnsupportedPlatform`), so it
+/// is not called there; the compositor decides what, if anything, shows behind the window.
+fn apply_native_backdrop(window: &tauri::WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    {
+        // Mica is the Windows 11 backdrop. Windows 10 has no Mica, so fall back to acrylic there.
+        if window_vibrancy::apply_mica(window, Some(true)).is_err() {
+            let _ = window_vibrancy::apply_acrylic(window, Some((12, 15, 20, 150)));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window_vibrancy::apply_vibrancy(window, window_vibrancy::NSVisualEffectMaterial::HudWindow, None, None);
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = window;
+    }
+}
+
 fn main() {
     let defaults = match default_request() {
         Ok(r) => r,
@@ -237,6 +260,12 @@ fn main() {
 
     tauri::Builder::default()
         .manage(Shared { view: Mutex::new(None), defaults, audit: audit_path(), progress: Mutex::new(None) })
+        .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                apply_native_backdrop(&window);
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             bootstrap,
             load_store,

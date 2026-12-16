@@ -3781,6 +3781,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "wbird",
+ "window-vibrancy",
 ]
 
 [[package]]
