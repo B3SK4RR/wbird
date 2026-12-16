@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>wbird</title>
+  <link rel="stylesheet" href="js/vendor/uplot/uPlot.min.css">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -62,6 +63,26 @@
     </div>
 
     <main class="view" id="view" role="tabpanel" tabindex="-1" aria-live="polite"></main>
+
+    <footer class="telemetry" aria-label="Live telemetry">
+      <div class="tm-item" title="Measured round trip of each backend call, in milliseconds">
+        <span class="eyebrow">ipc</span>
+        <b class="tm-num" id="tmLast">-</b><span class="tm-unit">ms</span>
+        <span class="faint">p50 <span class="tm-num" id="tmP50">-</span> · p95 <span class="tm-num" id="tmP95">-</span></span>
+      </div>
+      <div class="tm-chart" id="tmChart" role="img" aria-label="IPC round-trip time over the last calls"></div>
+      <div class="tm-item" title="Whether a fired command is running right now, from the backend">
+        <span class="eyebrow">fire</span>
+        <span id="tmFire">idle</span>
+      </div>
+      <span class="tm-spacer"></span>
+      <div class="tm-item" title="Calls to the backend in this window">
+        <span class="eyebrow">calls</span><span class="tm-num" id="tmCount">0</span>
+      </div>
+      <div class="tm-item" title="Time since this window loaded">
+        <span class="eyebrow">session</span><span class="tm-num" id="tmUptime">0:00:00</span>
+      </div>
+    </footer>
   </div>
 
   <dialog id="aboutDialog" class="about">
@@ -101,6 +122,7 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+  <script src="js/vendor/uplot/uPlot.iife.min.js"></script>
   <script type="module" src="js/app.js"></script>
 </body>
 </html>

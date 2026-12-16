@@ -2,7 +2,7 @@
 // Every number and sentence on screen comes from the wbird library through a Tauri command.
 
 import { invoke, setWindowTitle, hasRuntime, windowControl, isWindowMaximized, onWindowResized } from "./api.js";
-import { esc, shortPath, plural, clock, num, pad2 } from "./util.js";
+import { esc, shortPath, plural, clock, num, pad2, duration } from "./util.js";
 import { skeletonFor } from "./views/skeleton.js";
 import * as candidatesView from "./views/candidates.js";
 import * as chainView from "./views/chain.js";
@@ -16,6 +16,7 @@ import { PRESETS } from "./motion/spring.js";
 import { springElement, stopMotion } from "./motion/dom.js";
 import { captureRects, playFlip } from "./motion/flip.js";
 import { flourish, wirePressFeedback } from "./motion/feedback.js";
+import { telemetry } from "./telemetry.js";
 
 const TABS = ["candidates", "chain", "facts", "dispatch", "engagements"];
 const TAB_LABEL = {
@@ -1145,4 +1146,81 @@ $("#aboutDialog").addEventListener("click", (event) => {
   if (event.target === $("#aboutDialog")) $("#aboutDialog").close();
 });
 
+// ---------- telemetry footer ----------
+
+// Latency is every backend call's measured round trip (see api.js). A once-a-second heartbeat keeps the
+// chart moving while the window is idle: it is the existing fire_status command, which also reports
+// whether a fire is running. None of the numbers on the footer are generated.
+const telemetryView = { chart: null, started: performance.now() };
+const TELEMETRY_BEAT_MS = 1000;
+
+function mountLatencyChart() {
+  const host = $("#tmChart");
+  const UPlot = window.uPlot;
+  if (!UPlot) {
+    host.textContent = "chart unavailable";
+    return;
+  }
+  const width = Math.max(120, host.clientWidth);
+  telemetryView.chart = new UPlot(
+    {
+      width,
+      height: 30,
+      legend: { show: false },
+      cursor: { show: false },
+      select: { show: false },
+      axes: [{ show: false }, { show: false }],
+      scales: { x: { time: false }, y: { range: (_u, _min, max) => [0, Math.max(4, max * 1.2)] } },
+      padding: [3, 0, 3, 0],
+      series: [{}, { stroke: "#39e6c2", width: 1.4, fill: "rgba(57, 230, 194, 0.14)", points: { show: false } }],
+    },
+    [[0], [0]],
+    host,
+  );
+  window.addEventListener("resize", () => {
+    telemetryView.chart?.setSize({ width: Math.max(120, host.clientWidth), height: 30 });
+  });
+}
+
+function paintTelemetry() {
+  const s = telemetry.stats();
+  const fmt = (v) => (v === null ? "-" : v.toFixed(1));
+  $("#tmLast").textContent = fmt(s.last?.ms ?? null);
+  $("#tmP50").textContent = fmt(s.p50);
+  $("#tmP95").textContent = fmt(s.p95);
+  $("#tmCount").textContent = String(s.count);
+  if (telemetryView.chart) {
+    const { xs, ys } = s.series;
+    telemetryView.chart.setData(xs.length ? [xs, ys] : [[0], [0]]);
+  }
+}
+
+function paintFire(status) {
+  const el = $("#tmFire");
+  el.classList.toggle("live", Boolean(status.running));
+  el.textContent = status.running
+    ? `running · ${status.pid ? `pid ${status.pid}` : "starting"} · ${(status.elapsed_ms / 1000).toFixed(1)}s`
+    : "idle";
+}
+
+async function heartbeat() {
+  try {
+    paintFire(await invoke("fire_status"));
+  } catch (_) {
+    // A missed beat changes nothing; the next one will try again.
+  }
+  paintTelemetry();
+}
+
+function startTelemetry() {
+  $("#tmUptime").textContent = duration(0);
+  mountLatencyChart();
+  paintTelemetry();
+  setInterval(() => {
+    $("#tmUptime").textContent = duration(performance.now() - telemetryView.started);
+  }, 1000);
+  if (hasRuntime) setInterval(heartbeat, TELEMETRY_BEAT_MS);
+}
+
+startTelemetry();
 bootstrap();
