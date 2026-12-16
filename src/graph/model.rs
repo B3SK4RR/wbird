@@ -103,7 +103,7 @@ impl FactGraph {
                 },
             );
             if let (Some(port), Some(proto)) = (c.port, c.proto.as_deref()) {
-                if let Some(svc_ix) = service_index(&facts, &index, host, c.target_id, port, proto) {
+                if let Some(svc_ix) = service_index(facts, &index, host, c.target_id, port, proto) {
                     graph.add_edge(
                         svc_ix,
                         c_ix,
@@ -132,7 +132,7 @@ impl FactGraph {
                 },
             );
             if let (Some(port), Some(proto)) = (a.port, a.proto.as_deref()) {
-                if let Some(svc_ix) = service_index(&facts, &index, host, a.target_id, port, proto) {
+                if let Some(svc_ix) = service_index(facts, &index, host, a.target_id, port, proto) {
                     graph.add_edge(
                         svc_ix,
                         a_ix,
@@ -179,7 +179,7 @@ fn add_hypothetical_edges(
     facts: &FactSet,
     hosts: &HashMap<i64, &str>,
 ) {
-    let mut get_or_add = |graph: &mut DiGraph<NodeData, EdgeData>, index: &mut HashMap<String, NodeIndex>, id: String, label: String| -> NodeIndex {
+    let get_or_add = |graph: &mut DiGraph<NodeData, EdgeData>, index: &mut HashMap<String, NodeIndex>, id: String, label: String| -> NodeIndex {
         if let Some(&ix) = index.get(&id) {
             return ix;
         }
