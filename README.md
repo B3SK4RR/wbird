@@ -106,7 +106,7 @@ build` can't find a webview library):
 ```bash
 git clone https://github.com/B3SK4RR/wbird
 cd wbird
-cargo build --release --bin wbird-gui
+cargo build --release -p wbird-gui
 ./target/release/wbird-gui /path/to/beskar.db   # or omit the path for the bundled fixture
 ```
 
