@@ -22,23 +22,30 @@ pub fn generate_candidates(
     let mut results: Vec<Operation> = vec![];
     let mut visited: HashSet<NodeIndex> = HashSet::new();
     let mut path: Vec<OperationStep> = vec![];
-    dfs(g, start, goal, out_of_scope, max_depth, &mut visited, &mut path, &mut results);
+    let search = Search { g, goal, out_of_scope };
+    dfs(&search, start, max_depth, &mut visited, &mut path, &mut results);
     results.sort_by(|a, b| a.total_cost.partial_cmp(&b.total_cost).unwrap());
     results.truncate(k);
     results
 }
 
-fn dfs(
-    g: &FactGraph,
-    current: NodeIndex,
+/// The read-only inputs of one enumeration, shared by every recursive call of `dfs`.
+struct Search<'a> {
+    g: &'a FactGraph,
     goal: NodeIndex,
-    out_of_scope: &HashSet<String>,
+    out_of_scope: &'a HashSet<String>,
+}
+
+fn dfs(
+    search: &Search,
+    current: NodeIndex,
     depth_left: usize,
     visited: &mut HashSet<NodeIndex>,
     path: &mut Vec<OperationStep>,
     results: &mut Vec<Operation>,
 ) {
-    if current == goal && !path.is_empty() {
+    let g = search.g;
+    if current == search.goal && !path.is_empty() {
         results.push(Operation::from_steps(path.clone()));
         return;
     }
@@ -49,7 +56,7 @@ fn dfs(
     for edge in g.graph.edges(current) {
         let next = edge.target();
         let next_data = &g.graph[next];
-        if out_of_scope.contains(&next_data.id) || visited.contains(&next) {
+        if search.out_of_scope.contains(&next_data.id) || visited.contains(&next) {
             continue;
         }
         let from_data = &g.graph[current];
@@ -63,7 +70,7 @@ fn dfs(
             reversibility,
             params: crate::backends::AbilityParams::new(),
         });
-        dfs(g, next, goal, out_of_scope, depth_left - 1, visited, path, results);
+        dfs(search, next, depth_left - 1, visited, path, results);
         path.pop();
     }
     visited.remove(&current);
