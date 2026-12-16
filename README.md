@@ -44,14 +44,21 @@ run, in what order, at what cost and detection risk.
 
 ## Clone
 
+Only needs `git` already on the box — `install.sh` bootstraps everything
+else itself (a C compiler and a current Rust toolchain via rustup), so this
+works on a fresh box whether or not Rust is installed yet, and regardless of
+how stale the distro's own `cargo` package is:
+
 ```bash
 git clone https://github.com/B3SK4RR/wbird
 cd wbird
-cargo build --release
+./install.sh
 ```
 
-Needs a Rust toolchain (`rustup.rs` if you don't have one) — everything else
-is a crate dependency, nothing else to install.
+That builds the release binary and installs it to `/usr/local/bin/wbird`, so
+`wbird` is just a command afterward — no `./target/release/...` path needed.
+If you'd rather not install it system-wide, `cargo build --release` still
+works directly, you'll just need a Rust toolchain already in place first.
 
 ## Run it
 
