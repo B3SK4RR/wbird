@@ -1,8 +1,10 @@
 pub mod app;
+pub mod runner;
 pub mod theme;
 pub mod ui;
 
 pub use app::{App, Dispatched, EditTarget};
+pub use runner::run_interactive;
 pub use theme::Theme;
 pub use ui::{draw, layout, Regions, UiState};
 

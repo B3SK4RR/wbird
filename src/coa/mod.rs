@@ -3,7 +3,10 @@ pub mod candidate;
 pub mod planner;
 
 pub use candidate::{Operation, OperationStep};
-pub use planner::{generate_candidates, pareto_front, choke_points, derivation};
+pub use planner::{
+    candidate_detail, choke_points, derivation, generate_candidates, pareto_front, step_detail, CandidateDetail,
+    RiskSource, StepDetail,
+};
 
 #[cfg(test)]
 mod tests {

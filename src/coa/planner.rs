@@ -112,3 +112,101 @@ pub fn choke_points(candidates: &[Operation]) -> Vec<(String, String, String)> {
 pub fn derivation(g: &FactGraph, node_id: &str) -> Option<String> {
     g.node_index(node_id).map(|i| g.graph[i].label.clone())
 }
+
+/// Where a step's detection-risk and reversibility numbers came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RiskSource {
+    /// The ability resolves to a registered backend, which declared these numbers itself.
+    Backend,
+    /// A synthetic edge that only restates an already-observed fact (`has_service`,
+    /// `has_credential`, ...), scored from the generic bucket in `risk_table::edge_risk`.
+    GenericBucket,
+}
+
+/// Everything a detail view needs to explain one step of a candidate, not just its numbers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepDetail {
+    pub index: usize,
+    pub from: String,
+    pub to: String,
+    pub ability: String,
+    /// The registered backend's display name, when `ability` resolves to one.
+    pub backend_name: Option<&'static str>,
+    pub risk_source: RiskSource,
+    /// Operator-editable fields the backend declares, empty for a generic-bucket edge.
+    pub editable_fields: Vec<&'static str>,
+    pub cost: f64,
+    pub detection_risk: f64,
+    pub reversibility: f64,
+    /// Fact label of the `from` node (`derivation`), when the node exists in the graph.
+    pub from_derivation: Option<String>,
+    /// Fact label of the `to` node (`derivation`), when the node exists in the graph.
+    pub to_derivation: Option<String>,
+    /// The step's current parameters (after any operator edits).
+    pub params: crate::backends::AbilityParams,
+    /// One readable sentence: where the step starts, what it does, and why its numbers are what
+    /// they are. Built from the same fields above, so the text never disagrees with them.
+    pub rationale: String,
+}
+
+/// The full explanation for one candidate: its totals, plus a [`StepDetail`] per step.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CandidateDetail {
+    pub total_cost: f64,
+    pub total_detection_risk: f64,
+    pub min_reversibility: f64,
+    pub steps: Vec<StepDetail>,
+}
+
+/// Full rationale for one candidate, built from the graph's own node labels and the backend
+/// registry. Pure: it reads `g` and `candidate` and changes neither.
+pub fn candidate_detail(g: &FactGraph, candidate: &Operation) -> CandidateDetail {
+    CandidateDetail {
+        total_cost: candidate.total_cost,
+        total_detection_risk: candidate.total_detection_risk,
+        min_reversibility: candidate.min_reversibility,
+        steps: (0..candidate.steps.len()).filter_map(|i| step_detail(g, candidate, i)).collect(),
+    }
+}
+
+/// Full rationale for one step of a candidate. `None` if `index` is past the last step.
+pub fn step_detail(g: &FactGraph, candidate: &Operation, index: usize) -> Option<StepDetail> {
+    let step = candidate.steps.get(index)?;
+    let backend = crate::backends::find(&step.ability);
+    let (risk_source, backend_name, editable_fields) = match &backend {
+        Some(b) => (RiskSource::Backend, Some(b.name()), b.editable_fields().to_vec()),
+        None => (RiskSource::GenericBucket, None, vec![]),
+    };
+    let from_derivation = derivation(g, &step.from);
+    let to_derivation = derivation(g, &step.to);
+    let from_text = from_derivation.clone().unwrap_or_else(|| step.from.clone());
+    let to_text = to_derivation.clone().unwrap_or_else(|| step.to.clone());
+    let via = match backend_name {
+        Some(name) => format!("{} ({name})", step.ability),
+        None => format!("{} (an observed-fact edge, not a backend)", step.ability),
+    };
+    let basis = match risk_source {
+        RiskSource::Backend => "the backend's own declared risk score",
+        RiskSource::GenericBucket => "the generic bucket for an observed-fact edge",
+    };
+    let rationale = format!(
+        "from {from_text} to {to_text} via {via}; detection risk {:.2} and reversibility {:.2} come from {basis}; step cost {:.2}",
+        step.detection_risk, step.reversibility, step.cost
+    );
+    Some(StepDetail {
+        index,
+        from: step.from.clone(),
+        to: step.to.clone(),
+        ability: step.ability.clone(),
+        backend_name,
+        risk_source,
+        editable_fields,
+        cost: step.cost,
+        detection_risk: step.detection_risk,
+        reversibility: step.reversibility,
+        from_derivation,
+        to_derivation,
+        params: step.params.clone(),
+        rationale,
+    })
+}

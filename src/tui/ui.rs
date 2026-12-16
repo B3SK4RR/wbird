@@ -3,7 +3,7 @@ use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Gauge, List, ListItem, Paragraph};
 
-use crate::tui::app::{App, EditTarget};
+use crate::tui::app::App;
 use crate::tui::theme::Theme;
 
 /// Transient UI-only state that doesn't belong on `App` (it never affects a candidate or gets
