@@ -6,6 +6,7 @@ pub struct ReportExport;
 impl Ability for ReportExport {
     fn id(&self) -> &'static str { "report_export" }
     fn name(&self) -> &'static str { "Ghostwriter/SysReptor export" }
+    fn category(&self) -> &'static str { "reporting" }
 
     fn build_command(&self, params: &AbilityParams) -> Result<String, String> {
         let platform = params.get("platform").ok_or("missing required param: platform")?;

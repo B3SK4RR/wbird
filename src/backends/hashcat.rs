@@ -5,6 +5,7 @@ pub struct Hashcat;
 impl Ability for Hashcat {
     fn id(&self) -> &'static str { "hashcat_crack" }
     fn name(&self) -> &'static str { "hashcat" }
+    fn category(&self) -> &'static str { "credential-access" }
 
     fn build_command(&self, params: &AbilityParams) -> Result<String, String> {
         let hashfile = params.get("hashfile").ok_or("missing required param: hashfile")?;

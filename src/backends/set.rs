@@ -8,6 +8,7 @@ pub struct Set;
 impl Ability for Set {
     fn id(&self) -> &'static str { "set_spearphish" }
     fn name(&self) -> &'static str { "SET (Social-Engineer Toolkit)" }
+    fn category(&self) -> &'static str { "phishing" }
 
     fn build_command(&self, params: &AbilityParams) -> Result<String, String> {
         let lhost = params.get("lhost").ok_or("missing required param: lhost")?;

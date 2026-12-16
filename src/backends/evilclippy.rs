@@ -7,6 +7,7 @@ pub struct EvilClippy;
 impl Ability for EvilClippy {
     fn id(&self) -> &'static str { "evilclippy_stomp" }
     fn name(&self) -> &'static str { "EvilClippy" }
+    fn category(&self) -> &'static str { "payload-delivery" }
 
     fn build_command(&self, params: &AbilityParams) -> Result<String, String> {
         let input = params.get("input_vba").ok_or("missing required param: input_vba")?;

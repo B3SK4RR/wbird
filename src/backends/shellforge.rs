@@ -7,6 +7,7 @@ pub struct ShellForge;
 impl Ability for ShellForge {
     fn id(&self) -> &'static str { "shellforge_mutate" }
     fn name(&self) -> &'static str { "ShellForge-style mutation" }
+    fn category(&self) -> &'static str { "payload-delivery" }
 
     fn build_command(&self, params: &AbilityParams) -> Result<String, String> {
         let input = params.get("input_bin").ok_or("missing required param: input_bin")?;

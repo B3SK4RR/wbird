@@ -5,6 +5,7 @@ pub struct Searchsploit;
 impl Ability for Searchsploit {
     fn id(&self) -> &'static str { "searchsploit_lookup" }
     fn name(&self) -> &'static str { "searchsploit" }
+    fn category(&self) -> &'static str { "vuln-scan" }
 
     fn build_command(&self, params: &AbilityParams) -> Result<String, String> {
         let query = params.get("query").ok_or("missing required param: query")?;
