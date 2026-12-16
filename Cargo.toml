@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "wbird-gui"]
+resolver = "2"
+
 [package]
 name = "wbird"
 version = "0.1.0"
