@@ -9,6 +9,14 @@ pub mod netexec;
 pub mod hashcat;
 pub mod ligolo;
 pub mod bloodhound;
+pub mod set;
+pub mod gophish;
+pub mod evilginx2;
+pub mod phishery;
+pub mod evilclippy;
+pub mod shellforge;
+pub mod scarecrow;
+pub mod export;
 use std::collections::BTreeMap;
 
 /// Parameters an operator (or a COA candidate) supplies to an Ability, by name. Deliberately a
