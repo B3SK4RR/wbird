@@ -9,7 +9,7 @@
 </head>
 <body>
   <div class="app">
-    <header class="topbar">
+    <header class="topbar" data-tauri-drag-region="deep">
       <div class="brand">
         <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
           <rect x="1" y="1" width="30" height="30" rx="8" class="mark-bg"/>
@@ -37,6 +37,18 @@
         <button class="icon-btn" id="aboutBtn" type="button" aria-label="About wbird" title="About">
           <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5" class="stroke"/><path d="M10 9v5M10 6.2v.1" class="stroke"/></svg>
         </button>
+        <div class="win-controls" role="group" aria-label="Window">
+          <button class="win-btn" type="button" data-action="win-minimize" aria-label="Minimize" title="Minimize">
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.5h8"/></svg>
+          </button>
+          <button class="win-btn" type="button" id="winMaximize" data-action="win-maximize" aria-label="Maximize" title="Maximize">
+            <svg viewBox="0 0 12 12" aria-hidden="true" class="win-max"><rect x="2.25" y="2.25" width="7.5" height="7.5" rx="1.2"/></svg>
+            <svg viewBox="0 0 12 12" aria-hidden="true" class="win-restore"><path d="M4 2.25h5.75V8M2.25 4H8v5.75H2.25z"/></svg>
+          </button>
+          <button class="win-btn close" type="button" data-action="win-close" aria-label="Close" title="Close">
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+          </button>
+        </div>
       </div>
     </header>
 

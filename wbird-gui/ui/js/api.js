@@ -18,3 +18,33 @@ export async function setWindowTitle(title) {
     // A title is cosmetic; never let it break a load.
   }
 }
+
+// Frameless window controls. The window has no OS chrome, so these are the only way to minimize,
+// maximize or close it. Each call is a no-op outside the Tauri runtime.
+const CONTROL = {
+  minimize: (w) => w.minimize(),
+  toggle: (w) => w.toggleMaximize(),
+  close: (w) => w.close(),
+};
+
+export async function windowControl(name) {
+  if (!hasRuntime || !T.window) return;
+  const run = CONTROL[name];
+  if (run) await run(T.window.getCurrentWindow());
+}
+
+/** Reports whether the window is maximized, so the control can show restore instead. */
+export async function isWindowMaximized() {
+  if (!hasRuntime || !T.window) return false;
+  try {
+    return await T.window.getCurrentWindow().isMaximized();
+  } catch (_) {
+    return false;
+  }
+}
+
+/** Calls `handler` after every resize, which is when maximized state can change. */
+export function onWindowResized(handler) {
+  if (!hasRuntime || !T.window) return;
+  T.window.getCurrentWindow().onResized(() => handler()).catch(() => {});
+}

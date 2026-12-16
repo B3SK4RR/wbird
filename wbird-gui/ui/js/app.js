@@ -1,7 +1,7 @@
 // wbird GUI: one state object, one delegated event handler, full re-render of the active view.
 // Every number and sentence on screen comes from the wbird library through a Tauri command.
 
-import { invoke, setWindowTitle, hasRuntime } from "./api.js";
+import { invoke, setWindowTitle, hasRuntime, windowControl, isWindowMaximized, onWindowResized } from "./api.js";
 import { esc, shortPath, plural, clock } from "./util.js";
 import { mountWorking } from "./spinner.js";
 import * as candidatesView from "./views/candidates.js";
@@ -690,7 +690,31 @@ const actions = {
   aboutClose() {
     $("#aboutDialog").close();
   },
+
+  winMinimize() {
+    return windowControl("minimize");
+  },
+
+  async winMaximize() {
+    await windowControl("toggle");
+    await syncMaximizeButton();
+  },
+
+  winClose() {
+    return windowControl("close");
+  },
 };
+
+/** Shows "restore" on the maximize control while the window is maximized. */
+async function syncMaximizeButton() {
+  const btn = $("#winMaximize");
+  if (!btn) return;
+  const maximized = await isWindowMaximized();
+  btn.classList.toggle("is-max", maximized);
+  btn.setAttribute("aria-label", maximized ? "Restore" : "Maximize");
+  btn.title = maximized ? "Restore" : "Maximize";
+}
+onWindowResized(syncMaximizeButton);
 
 function setTab(name) {
   if (!TABS.includes(name) || name === state.tab) return;
