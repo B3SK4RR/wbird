@@ -5,7 +5,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use wbird::backends;
@@ -14,6 +13,9 @@ use wbird::{
     candidate_detail, choke_points, derivation, list_engagements, open_session, pareto_front, run_query, FactGraph,
     FactSet, Operation, QueryResult, RiskSource, SessionOptions, DEFAULT_MAX_CANDIDATES,
 };
+
+use crate::audit::{self, LogEntry};
+use crate::fire::{self, FiredOk, GateDto, Pending};
 
 /// What to load. `max_candidates == usize::MAX` means no cap.
 #[derive(Debug, Clone)]
@@ -25,8 +27,11 @@ pub struct LoadRequest {
     pub max_candidates: usize,
 }
 
-/// The live view: one engagement's graph, its candidates (inside `app`), and the dispatch log.
+/// The live view: one engagement's graph, its candidates (inside `app`), and the fire state. The
+/// dispatch audit log itself lives in its own append-only file (see `audit`), not in this view.
 pub struct Loaded {
+    /// The store file this view was read from. A fresh authorization check re-reads it.
+    pub db_path: String,
     pub engagement_id: Option<i64>,
     pub facts: FactSet,
     pub graph: FactGraph,
@@ -36,7 +41,29 @@ pub struct Loaded {
     /// The wbird TUI's own app state. Candidate edits and dispatch go through its methods, so the
     /// GUI and the terminal share one implementation of "edit a step, build its command line".
     pub app: App,
-    pub log: Vec<LogEntry>,
+    /// The one armed step, if any. Cleared by any reload, so an arm never outlives its candidates.
+    pub pending: Option<Pending>,
+    /// Bumped on every load. A confirm or a chain from an earlier load is refused.
+    pub generation: u64,
+    /// Set when this view was started from a step that fired successfully.
+    pub assumed: Option<AssumedStep>,
+    /// The last successful fire in this view, which "chain further" may start from.
+    pub fired_ok: Option<FiredOk>,
+}
+
+/// The step a chained view assumes succeeded. Its labels come from the fact graph and never carry a secret.
+#[derive(Clone, Debug)]
+pub struct AssumedStep {
+    pub ability: String,
+    pub from_label: String,
+    pub to_label: String,
+}
+
+#[derive(Serialize)]
+pub struct AssumedDto {
+    pub ability: String,
+    pub from_label: String,
+    pub to_label: String,
 }
 
 #[derive(Serialize, Clone)]
@@ -73,6 +100,8 @@ pub struct CandidateDto {
     pub step_count: usize,
     pub pareto: bool,
     pub abilities: Vec<String>,
+    /// Only the steps that resolve to a real backend, in chain order. The list headline shows these.
+    pub techniques: Vec<String>,
     /// Node labels along the chain: the start, then the node each step reaches.
     pub chain: Vec<String>,
 }
@@ -148,6 +177,8 @@ pub struct SessionDto {
     pub facts: FactsDto,
     /// A plain-language reason the candidate list is empty, when there is one.
     pub note: Option<String>,
+    /// Set on a view started by "chain further": the step it assumes succeeded.
+    pub assumed: Option<AssumedDto>,
 }
 
 #[derive(Serialize)]
@@ -183,6 +214,8 @@ pub struct StepDto {
     pub rationale: String,
     /// True when every candidate in the list crosses this exact edge.
     pub choke: bool,
+    /// Whether this step can be armed for live execution, and the reason when it cannot.
+    pub fire: GateDto,
 }
 
 #[derive(Serialize)]
@@ -193,17 +226,6 @@ pub struct CandidateDetailDto {
     pub min_reversibility: f64,
     pub pareto: bool,
     pub steps: Vec<StepDto>,
-}
-
-#[derive(Serialize, Clone)]
-pub struct LogEntry {
-    /// Unix milliseconds when the dispatch ran.
-    pub at: u64,
-    pub candidate: usize,
-    pub step: usize,
-    pub ability: String,
-    pub outcome: String,
-    pub ok: bool,
 }
 
 #[derive(Serialize)]
@@ -228,7 +250,13 @@ pub struct AppInfo {
 
 /// Loads a store and builds the live view. Never panics: a missing or unreadable store, a bad
 /// engagement id, or a corrupt file all come back as `BootState` fields the UI can show.
+#[cfg(test)]
 pub fn load(req: &LoadRequest) -> (BootState, Option<Loaded>) {
+    load_with(req, None)
+}
+
+/// As [`load`], and marks the new view as started from a step that was assumed to succeed.
+pub fn load_with(req: &LoadRequest, assumed: Option<AssumedStep>) -> (BootState, Option<Loaded>) {
     let store = check_store(&req.db_path);
     if store.state != "ok" {
         return (
@@ -276,6 +304,7 @@ pub fn load(req: &LoadRequest) -> (BootState, Option<Loaded>) {
     };
 
     let view = Loaded {
+        db_path: req.db_path.clone(),
         engagement_id: session.engagement_id,
         facts: session.facts,
         graph: session.graph,
@@ -283,7 +312,10 @@ pub fn load(req: &LoadRequest) -> (BootState, Option<Loaded>) {
         to: session.to,
         max_candidates: req.max_candidates,
         app: App::new(session.candidates),
-        log: vec![],
+        pending: None,
+        generation: 0,
+        assumed,
+        fired_ok: None,
     };
 
     let legacy = view.engagement_id.is_none() && !view.facts.targets.is_empty();
@@ -366,6 +398,7 @@ fn session_dto(view: &Loaded) -> SessionDto {
             step_count: c.steps.len(),
             pareto: front.iter().any(|f| f == c),
             abilities: c.steps.iter().map(|s| s.ability.clone()).collect(),
+            techniques: techniques_of(&c.steps),
             chain: chain_labels(&view.graph, c, &masker),
         })
         .collect();
@@ -390,7 +423,18 @@ fn session_dto(view: &Loaded) -> SessionDto {
         choke_points: choke,
         facts: facts_dto(facts),
         note,
+        assumed: view.assumed.as_ref().map(|a| AssumedDto { ability: a.ability.clone(), from_label: a.from_label.clone(), to_label: a.to_label.clone() }),
     }
+}
+
+/// The ability ids that resolve to a registered backend. Observed-fact edges are not techniques.
+pub fn techniques_of(steps: &[wbird::OperationStep]) -> Vec<String> {
+    steps.iter().filter(|s| backends::find(&s.ability).is_some()).map(|s| s.ability.clone()).collect()
+}
+
+/// A node's fact label, or its masked id when the graph has no label for it.
+pub fn label_for(view: &Loaded, node: &str) -> String {
+    derivation(&view.graph, node).unwrap_or_else(|| IdMasker::new(&view.facts).mask(node))
 }
 
 /// Choke edges for the payload. Their endpoints are raw graph node ids, so they go through the
@@ -498,6 +542,7 @@ pub fn candidate_detail_dto(view: &Loaded, index: usize) -> Result<CandidateDeta
                 to_derivation: s.to_derivation.clone(),
                 rationale: s.rationale.clone(),
                 choke: is_choke,
+                fire: fire::evaluate(view, index, s.index, false).dto,
             }
         })
         .collect();
@@ -554,9 +599,10 @@ pub fn set_step_field(view: &mut Loaded, candidate: usize, step: usize, field: &
     candidate_detail_dto(view, candidate)
 }
 
-/// Builds the focused step's real command line through the registry. Nothing is executed: the
-/// library only assembles the string, the same as the terminal's dispatch.
-pub fn dispatch_step(view: &mut Loaded, candidate: usize, step: usize) -> Result<LogEntry, String> {
+/// Builds the focused step's real command line through the registry, and records the attempt in
+/// the audit log. Nothing is executed: this only assembles the string, the same as the terminal.
+/// Fails, and builds nothing, if the record cannot be written.
+pub fn dispatch_step(view: &mut Loaded, audit_path: &std::path::Path, candidate: usize, step: usize) -> Result<LogEntry, String> {
     let op = view.app.candidates.get(candidate).ok_or_else(|| format!("no candidate #{candidate}"))?;
     if op.steps.get(step).is_none() {
         return Err(format!("no step {step} in candidate #{candidate}"));
@@ -571,16 +617,44 @@ pub fn dispatch_step(view: &mut Loaded, candidate: usize, step: usize) -> Result
         .get(before)
         .cloned()
         .ok_or_else(|| "dispatch did not record an outcome".to_string())?;
-    let entry = LogEntry {
-        at: now_ms(),
-        candidate,
-        step,
-        ok: !dispatched.outcome.starts_with("error:"),
-        ability: dispatched.ability,
-        outcome: dispatched.outcome,
+    let ok = !dispatched.outcome.starts_with("error:");
+    let gate = fire::evaluate(view, candidate, step, false).dto;
+    let mut e = LogEntry::new(if ok { "built" } else { "error" }, fire::now_ms());
+    e.engagement_id = view.engagement_id;
+    e.candidate = Some(candidate);
+    e.step = Some(step);
+    e.ability = dispatched.ability;
+    e.hosts = gate.hosts;
+    e.authorized = gate.fire_offered;
+    e.ok = ok;
+    e.command = if ok { dispatched.outcome.clone() } else { String::new() };
+    e.outcome = if ok { "command line built; nothing was executed".into() } else { dispatched.outcome };
+    audit::append(audit_path, &e)?;
+    Ok(e)
+}
+
+/// The request that starts a chained view: FROM the destination of the step that just fired, TO the
+/// same objective. Only a step that fired successfully in this very load can be chained from.
+pub fn chain_request(view: &Loaded, candidate: usize, step: usize) -> Result<(LoadRequest, AssumedStep), String> {
+    let fired = view
+        .fired_ok
+        .as_ref()
+        .filter(|f| f.generation == view.generation && f.candidate == candidate && f.step == step)
+        .ok_or("only a step that just fired successfully can be chained from; fire it first")?;
+    let from_node = view.app.candidates.get(candidate).and_then(|c| c.steps.get(step)).map(|s| s.from.clone()).unwrap_or_default();
+    let req = LoadRequest {
+        db_path: view.db_path.clone(),
+        engagement: view.engagement_id,
+        from: Some(fired.to_node.clone()),
+        to: view.to.clone(),
+        max_candidates: view.max_candidates,
     };
-    view.log.push(entry.clone());
-    Ok(entry)
+    let assumed = AssumedStep {
+        ability: fired.ability.clone(),
+        from_label: label_for(view, &from_node),
+        to_label: fired.to_label.clone(),
+    };
+    Ok((req, assumed))
 }
 
 /// Runs one query in the library's query DSL and labels the result for display.
@@ -602,9 +676,6 @@ pub fn cap_from_ipc(v: Option<u64>) -> usize {
     }
 }
 
-pub fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
 
 #[cfg(test)]
 mod tests {
@@ -758,15 +829,25 @@ mod tests {
         assert!(candidate_detail_dto(&view, 10_000).is_err());
     }
 
+    fn audit_scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("wbird-model-audit-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("audit.jsonl")
+    }
+
     #[test]
-    fn dispatch_of_a_registered_backend_names_the_missing_parameter() {
+    fn dispatch_of_a_registered_backend_names_the_missing_parameter_and_is_audited() {
         let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/sample.db");
         let (_, view) = load(&req(fixture, None));
         let mut view = view.unwrap();
-        let entry = dispatch_step(&mut view, 0, 0).unwrap();
-        assert_eq!(view.log.len(), 1);
+        let audit_path = audit_scratch("missing-param");
+        let entry = dispatch_step(&mut view, &audit_path, 0, 0).unwrap();
         assert_eq!(entry.ability, view.app.candidates[0].steps[0].ability);
         assert!(!entry.outcome.is_empty());
+        let recorded = audit::read_all(&audit_path).unwrap();
+        assert_eq!(recorded.len(), 1, "every build attempt is written to the audit log");
+        assert_eq!(recorded[0].kind, if entry.ok { "built" } else { "error" });
+        let _ = std::fs::remove_dir_all(audit_path.parent().unwrap());
     }
 
     #[test]
@@ -774,10 +855,13 @@ mod tests {
         let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/sample.db");
         let (_, view) = load(&req(fixture, None));
         let mut view = view.unwrap();
+        let audit_path = audit_scratch("unknown-ability");
         set_step_field(&mut view, 0, 0, "ability", "custom_ability").unwrap();
-        let entry = dispatch_step(&mut view, 0, 0).unwrap();
+        let entry = dispatch_step(&mut view, &audit_path, 0, 0).unwrap();
         assert!(!entry.ok);
         assert!(entry.outcome.contains("custom_ability"), "{}", entry.outcome);
+        assert_eq!(audit::read_all(&audit_path).unwrap()[0].kind, "error");
+        let _ = std::fs::remove_dir_all(audit_path.parent().unwrap());
     }
 
     #[test]

@@ -10,6 +10,7 @@ import * as factsView from "./views/facts.js";
 import * as dispatchView from "./views/dispatch.js";
 import * as engagementsView from "./views/engagements.js";
 import { openStoreForm } from "./views/common.js";
+import { applyTabSelection } from "./tabs.js";
 
 const TABS = ["candidates", "chain", "facts", "dispatch", "engagements"];
 const TAB_LABEL = {
@@ -41,6 +42,8 @@ export const state = {
   queryDraft: "",
   storeDraft: "",
   fatal: null,
+  // The one step that is armed, running, or finished in this window. Null when none is.
+  fire: null,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -127,14 +130,21 @@ async function applyBoot(boot) {
   state.queryError = null;
   const count = boot.session?.candidates.length ?? 0;
   if (state.selected >= count) state.selected = 0;
-  try {
-    state.log = await invoke("get_dispatch_log");
-  } catch (_) {
-    state.log = [];
-  }
+  state.log = await loadLog();
+  state.fire = null;
+  stopFireTimers();
   if (count > 0) await ensureDetail(state.selected);
   renderAll();
   setTitle();
+}
+
+/** The audit log, newest first, straight from the backend's append-only file. */
+async function loadLog() {
+  try {
+    return await invoke("get_dispatch_log");
+  } catch (_) {
+    return [];
+  }
 }
 
 async function ensureDetail(index) {
@@ -151,8 +161,85 @@ async function ensureDetail(index) {
 
 async function select(index) {
   if (index === state.selected && state.details.has(index)) return;
+  // Moving to another candidate drops an armed step. Arming is per candidate, and the backend agrees.
+  if (state.fire?.phase === "armed" && state.fire.candidate !== index) {
+    await disarm();
+  }
   state.selected = index;
   await ensureDetail(index);
+  renderAll();
+}
+
+// ---------- live fire: arming, the running subprocess, and the result ----------
+
+let armTimer = 0;
+let firePoll = 0;
+
+function stopArmTimer() {
+  clearInterval(armTimer);
+  armTimer = 0;
+}
+
+function stopFirePoll() {
+  clearInterval(firePoll);
+  firePoll = 0;
+}
+
+function stopFireTimers() {
+  stopArmTimer();
+  stopFirePoll();
+}
+
+/** Ticks the arm's expiry on screen. The backend enforces the same expiry at confirm time. */
+function startArmTimer() {
+  stopArmTimer();
+  armTimer = setInterval(() => {
+    const f = state.fire;
+    if (!f || f.phase !== "armed") return stopArmTimer();
+    const left = Math.ceil((f.expiresAt - Date.now()) / 1000);
+    if (left <= 0) {
+      stopArmTimer();
+      toast("The arm expired. Nothing ran.", "err");
+      disarm();
+      return;
+    }
+    const el = document.querySelector("[data-fire-expiry]");
+    if (el) el.textContent = `expires in ${left}s`;
+  }, 1000);
+}
+
+/** Polls the backend while a command runs. The elapsed time and pid come from the real process. */
+function startFirePoll() {
+  stopFirePoll();
+  firePoll = setInterval(async () => {
+    const f = state.fire;
+    if (!f || f.phase !== "running") return stopFirePoll();
+    try {
+      const s = await invoke("fire_status");
+      const elapsed = s.running ? s.elapsed_ms : Date.now() - f.startedAt;
+      const timeEl = document.querySelector("[data-fire-elapsed]");
+      if (timeEl) timeEl.textContent = `${(elapsed / 1000).toFixed(1)}s`;
+      if (s.pid && f.pid !== s.pid) {
+        f.pid = s.pid;
+        const pidEl = document.querySelector("[data-fire-pid]");
+        if (pidEl) pidEl.textContent = `pid ${s.pid}`;
+      }
+    } catch (_) {
+      // A missed poll changes nothing: the confirm call itself reports the outcome.
+    }
+  }, 250);
+}
+
+async function disarm() {
+  stopArmTimer();
+  if (state.fire?.phase === "armed") {
+    try {
+      await invoke("cancel_fire");
+    } catch (_) {
+      // Nothing was armed on the backend, so there is nothing to undo.
+    }
+  }
+  state.fire = null;
   renderAll();
 }
 
@@ -202,11 +289,7 @@ function renderChrome() {
   const chipDot = $("#engagementChip .dot");
   chipDot.classList.toggle("off", !eng && !b?.legacy);
 
-  document.querySelectorAll(".tab").forEach((t) => {
-    const on = t.dataset.tab === state.tab;
-    t.setAttribute("aria-selected", on ? "true" : "false");
-    t.setAttribute("tabindex", on ? "0" : "-1");
-  });
+  applyTabSelection(document.querySelectorAll(".tab"), state.tab);
 
   const store = $("#statusStore");
   store.innerHTML = b ? `store <b>${esc(shortPath(b.store.path))}</b>` : "store";
@@ -444,7 +527,10 @@ const actions = {
       if (field === "ability") {
         const summary = state.boot.session.candidates[state.selected];
         summary.abilities = detail.steps.map((s) => s.ability);
+        summary.techniques = detail.steps.filter((s) => s.risk_source === "backend").map((s) => s.ability);
       }
+      // An edit changes the command, so an armed step must be armed again before it can run.
+      if (state.fire?.phase === "armed") await disarm();
       toast(`Saved ${field} on step ${step + 1}`);
       renderAll();
     } catch (err) {
@@ -456,7 +542,7 @@ const actions = {
     const step = Number(el.closest("[data-step]")?.dataset.step);
     try {
       const entry = await invoke("dispatch_step", { candidate: state.selected, step });
-      state.log.push(entry);
+      state.log = await loadLog();
       toast(entry.ok ? "Command line built. Nothing was executed." : "Dispatch reported an error", entry.ok ? "ok" : "err");
       renderAll();
     } catch (err) {
@@ -464,11 +550,84 @@ const actions = {
     }
   },
 
-  async clearLog() {
+  // Arming is the first deliberate interaction. The backend runs the full gate against a fresh read
+  // of the store, and only then issues a token. Nothing executes here.
+  async fireArm(el) {
+    const step = Number(el.closest("[data-step]")?.dataset.step);
+    if (Number.isNaN(step)) return;
+    const candidate = state.selected;
     try {
-      await invoke("clear_dispatch_log");
-      state.log = [];
-      renderAll();
+      const reply = await invoke("arm_fire", { candidate, step });
+      if (reply.armed) {
+        state.fire = { candidate, step, phase: "armed", token: reply.token, expiresAt: reply.expires_at_ms, command: reply.gate.command ?? "", hosts: reply.gate.hosts };
+        startArmTimer();
+        toast("Armed. Confirm fire to run this exact command.");
+      } else {
+        state.fire = { candidate, step, phase: "refused", reason: reply.gate.reason, command: reply.gate.command ?? "" };
+        toast(reply.gate.reason, "err");
+      }
+      state.log = await loadLog();
+    } catch (err) {
+      toast(String(err), "err");
+    }
+    renderAll();
+  },
+
+  fireCancel() {
+    return disarm();
+  },
+
+  fireDismiss() {
+    state.fire = null;
+    renderAll();
+  },
+
+  // Confirm is the second, distinct interaction. It sends the token from the arm, and the backend
+  // re-checks everything before it spawns the argv. The view waits on the real process.
+  async fireConfirm() {
+    const f = state.fire;
+    if (!f || f.phase !== "armed") return;
+    if (Date.now() > f.expiresAt) {
+      toast("The arm expired. Arm the step again.", "err");
+      return disarm();
+    }
+    stopArmTimer();
+    f.phase = "running";
+    f.startedAt = Date.now();
+    f.pid = null;
+    renderAll();
+    startFirePoll();
+    try {
+      const reply = await invoke("confirm_fire", { token: f.token });
+      stopFirePoll();
+      f.phase = "done";
+      f.ok = reply.ok;
+      f.result = reply.entry;
+      state.log = await loadLog();
+      toast(reply.ok ? "Fired. The command exited 0." : `Fired, but it did not succeed: ${reply.entry.outcome}`, reply.ok ? "ok" : "err");
+    } catch (err) {
+      stopFirePoll();
+      f.phase = "refused";
+      f.reason = String(err);
+      state.log = await loadLog();
+      toast(String(err), "err");
+    }
+    renderAll();
+  },
+
+  // Starts a new view from the fired step's destination, assuming it worked. Only a successful
+  // fire in this very load is accepted by the backend.
+  async chainFurther() {
+    const f = state.fire;
+    if (!f || f.phase !== "done" || !f.ok) return;
+    try {
+      const boot = await invoke("chain_from_step", { candidate: f.candidate, step: f.step });
+      state.fire = null;
+      state.selected = 0;
+      state.draftFrom = "";
+      state.draftTo = "";
+      await applyBoot(boot);
+      toast("Chained from the fired step, assuming it succeeded.");
     } catch (err) {
       toast(String(err), "err");
     }
@@ -536,6 +695,8 @@ const actions = {
 function setTab(name) {
   if (!TABS.includes(name) || name === state.tab) return;
   state.tab = name;
+  // The tab bar is updated first, from state, so no render below can leave a stale selection.
+  applyTabSelection(document.querySelectorAll(".tab"), state.tab);
   renderAll();
   const needsDetail = (name === "chain" || name === "candidates") && state.boot?.session?.candidates.length;
   if (needsDetail && !state.details.has(state.selected)) {

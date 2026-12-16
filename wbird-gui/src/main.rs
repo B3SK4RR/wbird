@@ -1,12 +1,18 @@
 //! `wbird-gui`: the native desktop front end. This file is only the Tauri shell: it parses the same
 //! command line as the `wbird` binary, holds the live view, and exposes thin commands over
-//! `model`. Everything the user sees is computed by the `wbird` library.
+//! `model`, `fire` and `audit`. Everything the user sees is computed by the `wbird` library.
 
+mod audit;
+mod fire;
 mod model;
 
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use model::{AppInfo, BootState, CandidateDetailDto, LoadRequest, LogEntry, Loaded, QueryDto};
+use audit::LogEntry;
+use fire::{ArmReply, Progress};
+use model::{AssumedStep, BootState, CandidateDetailDto, LoadRequest, Loaded, QueryDto};
+use serde::Serialize;
 use tauri::State;
 use wbird::parse_args;
 
@@ -17,6 +23,10 @@ const BUNDLED_FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/
 struct Shared {
     view: Mutex<Option<Loaded>>,
     defaults: LoadRequest,
+    /// The append-only dispatch audit log. Never cleared or rewritten by any command.
+    audit: PathBuf,
+    /// Progress of the most recent fired command, so the UI can show its real pid and state.
+    progress: Mutex<Option<Arc<Progress>>>,
 }
 
 fn with_view<T>(shared: &Shared, f: impl FnOnce(&mut Loaded) -> Result<T, String>) -> Result<T, String> {
@@ -25,14 +35,21 @@ fn with_view<T>(shared: &Shared, f: impl FnOnce(&mut Loaded) -> Result<T, String
     f(view)
 }
 
+fn lock_recovering<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Loads a store, replaces the live view, and returns what the UI needs to render it. A failed
-/// load clears the live view so stale candidates can never be shown against a new store.
-fn load_into(shared: &Shared, req: &LoadRequest) -> BootState {
-    let (boot, view) = model::load(req);
-    match shared.view.lock() {
-        Ok(mut g) => *g = view,
-        Err(poisoned) => *poisoned.into_inner() = view,
-    }
+/// load clears the live view so stale candidates can never be shown against a new store. Every
+/// load starts a new generation, which invalidates any armed step from the previous one.
+fn load_into(shared: &Shared, req: &LoadRequest, assumed: Option<AssumedStep>) -> BootState {
+    let (boot, view) = model::load_with(req, assumed);
+    let mut guard = lock_recovering(&shared.view);
+    let generation = guard.as_ref().map_or(0, |v| v.generation) + 1;
+    *guard = view.map(|mut v| {
+        v.generation = generation;
+        v
+    });
     boot
 }
 
@@ -42,7 +59,7 @@ fn nonempty(s: Option<String>) -> Option<String> {
 
 #[tauri::command]
 fn bootstrap(shared: State<'_, Shared>) -> BootState {
-    load_into(&shared, &shared.defaults)
+    load_into(&shared, &shared.defaults, None)
 }
 
 #[tauri::command]
@@ -61,7 +78,7 @@ fn load_store(
         to: nonempty(to),
         max_candidates: model::cap_from_ipc(max_candidates),
     };
-    load_into(&shared, &req)
+    load_into(&shared, &req, None)
 }
 
 #[tauri::command]
@@ -87,23 +104,89 @@ fn reveal_credential_secret(shared: State<'_, Shared>, id: usize) -> Result<Stri
     with_view(&shared, |v| model::reveal_credential_secret(v, id))
 }
 
+/// Builds the command line for one step and records the build. Nothing is executed.
 #[tauri::command]
 fn dispatch_step(shared: State<'_, Shared>, candidate: usize, step: usize) -> Result<LogEntry, String> {
-    with_view(&shared, |v| model::dispatch_step(v, candidate, step))
+    with_view(&shared, |v| model::dispatch_step(v, &shared.audit, candidate, step))
 }
 
+/// Every audit record, newest first. There is no command that removes or rewrites them.
 #[tauri::command]
 fn get_dispatch_log(shared: State<'_, Shared>) -> Result<Vec<LogEntry>, String> {
-    with_view(&shared, |v| Ok(v.log.clone()))
+    audit::read_all(&shared.audit)
 }
 
+/// First half of a fire: checks every gate in Rust against a fresh read of the store, and arms
+/// the step with a token only when all of them pass. A refused arm is recorded in the audit log.
 #[tauri::command]
-fn clear_dispatch_log(shared: State<'_, Shared>) -> Result<(), String> {
+fn arm_fire(shared: State<'_, Shared>, candidate: usize, step: usize) -> Result<ArmReply, String> {
+    with_view(&shared, |v| fire::arm(v, &shared.audit, candidate, step))
+}
+
+/// Drops an armed step without firing it.
+#[tauri::command]
+fn cancel_fire(shared: State<'_, Shared>) -> Result<(), String> {
     with_view(&shared, |v| {
-        v.log.clear();
-        v.app.dispatch_log.clear();
+        fire::disarm(v);
         Ok(())
     })
+}
+
+#[derive(Serialize)]
+pub struct FireReply {
+    pub entry: LogEntry,
+    pub ok: bool,
+}
+
+/// Second half of a fire: re-checks everything against the arm, writes the audit record, runs the
+/// argv in a blocking thread (so the window stays responsive), and records the result. It is async
+/// so the UI can wait on the real process without blocking the main thread.
+#[tauri::command]
+async fn confirm_fire(shared: State<'_, Shared>, token: u64) -> Result<FireReply, String> {
+    let plan = with_view(&shared, |v| fire::confirm(v, &shared.audit, token))?;
+    let progress = Arc::new(Progress::default());
+    *lock_recovering(&shared.progress) = Some(progress.clone());
+
+    let argv = plan.argv.clone();
+    let run_progress = progress.clone();
+    let run = tauri::async_runtime::spawn_blocking(move || fire::run(&argv, &run_progress, fire::FIRE_TIMEOUT))
+        .await
+        .map_err(|e| format!("the runner stopped unexpectedly: {e}"))?;
+
+    let entry = {
+        let mut guard = lock_recovering(&shared.view);
+        fire::finish(guard.as_mut(), &shared.audit, &plan, &run)?
+    };
+    Ok(FireReply { ok: entry.ok, entry })
+}
+
+#[derive(Serialize)]
+pub struct FireStatus {
+    pub running: bool,
+    pub pid: Option<u32>,
+    pub elapsed_ms: u64,
+}
+
+/// Whether a fired command is running right now, with its real pid and how long it has run.
+#[tauri::command]
+fn fire_status(shared: State<'_, Shared>) -> FireStatus {
+    let progress = lock_recovering(&shared.progress).clone();
+    match progress {
+        Some(p) if p.running.load(std::sync::atomic::Ordering::SeqCst) => {
+            let pid = p.pid.load(std::sync::atomic::Ordering::SeqCst);
+            let started = p.started_ms.load(std::sync::atomic::Ordering::SeqCst);
+            FireStatus { running: true, pid: (pid != 0).then_some(pid), elapsed_ms: fire::now_ms().saturating_sub(started) }
+        }
+        _ => FireStatus { running: false, pid: None, elapsed_ms: 0 },
+    }
+}
+
+/// "Chain further": starts a new view FROM the destination of a step that just fired successfully.
+/// The new candidates assume that step worked. Its result is not parsed into new facts.
+#[tauri::command]
+fn chain_from_step(shared: State<'_, Shared>, candidate: usize, step: usize) -> Result<BootState, String> {
+    let (req, assumed) = with_view(&shared, |v| model::chain_request(v, candidate, step))?;
+    Ok(load_into(&shared, &req, Some(assumed)))
 }
 
 #[tauri::command]
@@ -112,8 +195,20 @@ fn run_query(shared: State<'_, Shared>, query: String) -> Result<QueryDto, Strin
 }
 
 #[tauri::command]
-fn app_info(shared: State<'_, Shared>) -> AppInfo {
-    AppInfo { version: env!("CARGO_PKG_VERSION"), default_db: shared.defaults.db_path.clone() }
+fn app_info(shared: State<'_, Shared>) -> model::AppInfo {
+    model::AppInfo { version: env!("CARGO_PKG_VERSION"), default_db: shared.defaults.db_path.clone() }
+}
+
+/// Where the audit log lives. `WBIRD_AUDIT_LOG` overrides it (tests use this to stay off real data).
+fn audit_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("WBIRD_AUDIT_LOG") {
+        return PathBuf::from(p);
+    }
+    if let Some(x) = std::env::var_os("XDG_DATA_HOME") {
+        return PathBuf::from(x).join("wbird").join("dispatch-audit.jsonl");
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    home.join(".local/share/wbird/dispatch-audit.jsonl")
 }
 
 /// Reads the same flags as the `wbird` binary, so `wbird-gui --engagement 3 path/to/store.db`
@@ -141,7 +236,7 @@ fn main() {
     };
 
     tauri::Builder::default()
-        .manage(Shared { view: Mutex::new(None), defaults })
+        .manage(Shared { view: Mutex::new(None), defaults, audit: audit_path(), progress: Mutex::new(None) })
         .invoke_handler(tauri::generate_handler![
             bootstrap,
             load_store,
@@ -150,7 +245,11 @@ fn main() {
             set_step_field,
             dispatch_step,
             get_dispatch_log,
-            clear_dispatch_log,
+            arm_fire,
+            cancel_fire,
+            confirm_fire,
+            fire_status,
+            chain_from_step,
             run_query,
             app_info
         ])

@@ -106,7 +106,7 @@ mod default_objective_tests {
     #[test]
     fn falls_back_to_hypothetical_access_when_no_creds_or_access_facts() {
         let mut f = FactSet::default();
-        f.targets.push(Target { id: 1, host: "10.10.11.99".into() });
+        f.targets.push(Target { id: 1, host: "10.10.11.99".into(), authorized_at: Some(1) });
         let (from, to) = default_objective(&f);
         assert_eq!(from, Some("target:10.10.11.99".to_string()));
         assert_eq!(to, Some("hypothetical:access:10.10.11.99".to_string()));
@@ -117,7 +117,7 @@ mod default_objective_tests {
     #[test]
     fn prefers_real_access_level_fact_over_hypothetical_fallback() {
         let mut f = FactSet::default();
-        f.targets.push(Target { id: 1, host: "10.10.11.5".into() });
+        f.targets.push(Target { id: 1, host: "10.10.11.5".into(), authorized_at: Some(1) });
         f.access_levels.push(AccessLevel {
             target_id: 1,
             principal: "admin".into(),
@@ -135,7 +135,7 @@ mod default_objective_tests {
     #[test]
     fn prefers_real_credential_fact_over_hypothetical_fallback() {
         let mut f = FactSet::default();
-        f.targets.push(Target { id: 1, host: "10.10.11.5".into() });
+        f.targets.push(Target { id: 1, host: "10.10.11.5".into(), authorized_at: Some(1) });
         f.credentials.push(Credential {
             target_id: 1,
             principal: "admin".into(),

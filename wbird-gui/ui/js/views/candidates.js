@@ -1,8 +1,11 @@
 // Candidates: a sortable list on the left, the full explanation of the selected chain on the right.
-// Pareto-front candidates carry a diamond mark. Every value shown is from the wbird library.
+// Each real technique is one card. Observed facts are folded into the technique they lead to, as
+// a "found via" line, so a chain reads as the actions an operator would take. Every value shown is
+// from the wbird library, and the fire state comes from the Rust gate, never from this file.
 
 import { esc, num, pct, pad2, plural } from "../util.js";
 import { emptyPanel } from "./common.js";
+import { groupSteps, contextPhrase } from "../fold.js";
 
 const SORTS = [
   ["cost", "Cost"],
@@ -65,9 +68,22 @@ function toolbar(ctx, shown, total) {
     </section>`;
 }
 
+/** Shown above the list when this view was started from a step that is assumed to have worked. */
+function assumedBanner(session) {
+  if (!session.assumed) return "";
+  const a = session.assumed;
+  return `
+    <div class="notice assumed-banner" role="status">
+      <span class="glyph">→</span>
+      <span>continuing from: <b>${esc(a.ability)}</b> reached <b>${esc(a.to_label)}</b>, <b>assuming success</b>.
+        Its output was not read back into facts, so these candidates still reflect only what Amban recorded.</span>
+    </div>`;
+}
+
 function row(c, i, maxCost, maxRisk, minCost, selected) {
   const cheapest = c.total_cost === minCost;
   const risky = maxRisk > 0 && c.total_detection_risk / maxRisk >= 0.75;
+  const headline = c.techniques.length ? c.techniques.join(" → ") : "(no techniques)";
   return `
     <button class="cand-row" type="button" role="option" aria-selected="${selected ? "true" : "false"}"
       data-action="select" data-index="${c.index}" style="--i:${Math.min(i, 14)}">
@@ -76,7 +92,7 @@ function row(c, i, maxCost, maxRisk, minCost, selected) {
         #${pad2(c.index + 1)}
       </span>
       <span class="chain">
-        <span class="chain-text">${esc(c.abilities.join(" → ") || "(no steps)")}</span>
+        <span class="chain-text">${esc(headline)}</span>
         <span class="chain-sub">${esc(c.chain.join(" → "))}</span>
       </span>
       <span class="num${cheapest ? " best" : ""}">${num(c.total_cost)}
@@ -104,7 +120,7 @@ function listPanel(ctx, shown) {
   return `
     <div class="panel list-panel">
       <div class="list-head" role="presentation">
-        <span></span><span>chain</span><span class="num">cost</span><span class="num">risk</span><span class="num">rev</span>
+        <span></span><span>techniques</span><span class="num">cost</span><span class="num">risk</span><span class="num">rev</span>
       </div>
       <div class="cand-list" role="listbox" aria-label="Candidates">${body}</div>
     </div>`;
@@ -120,32 +136,119 @@ function derivationText(step) {
   return `from: ${from}\nto:   ${to}`;
 }
 
-function stepCard(step, i, ctx, detail) {
-  const outcomes = ctx.state.log.filter((e) => e.candidate === detail.index && e.step === step.index);
-  const last = outcomes[outcomes.length - 1];
-  const backendBadge = step.backend_name
-    ? `<span class="badge accent" title="Backend that builds this step's command">${esc(step.backend_name)}</span>`
-    : `<span class="badge" title="Edge that restates an observed fact">observed fact</span>`;
-  const riskBadge = step.risk_source === "backend"
-    ? `<span class="badge" title="${esc(step.risk_source_text)}">risk: backend</span>`
-    : `<span class="badge warn" title="${esc(step.risk_source_text)}">risk: generic bucket</span>`;
+/** The live fire control for one technique. What it shows is decided by the backend gate and this
+ *  candidate's armed state; the frontend only renders it. */
+function fireBlock(step, detail, ctx) {
+  const gate = step.fire;
+  const f = ctx.state.fire;
+  const here = f && f.candidate === detail.index && f.step === step.index ? f : null;
+
+  if (!gate.fire_offered) {
+    return `
+      <div class="fire dry" role="note">
+        <span class="badge">dry run only</span>
+        <span class="faint">${esc(gate.reason)}</span>
+      </div>`;
+  }
+
+  const hosts = esc(gate.hosts.join(", "));
+  if (!here) {
+    return `
+      <div class="fire ready">
+        <button class="btn danger small" type="button" data-action="fire-arm">Arm live fire</button>
+        <span class="faint">${hosts} ${gate.hosts.length > 1 ? "are" : "is"} authorized in Amban. Arming shows the exact command. Nothing runs until you confirm.</span>
+      </div>`;
+  }
+
+  if (here.phase === "armed") {
+    return `
+      <div class="fire armed" data-fire-state="armed">
+        <div class="fire-head">
+          <span class="badge warn">armed</span>
+          <span class="faint">Authorized: ${hosts}</span>
+          <span class="spacer"></span>
+          <span class="faint" data-fire-expiry>expires in ${Math.max(0, Math.ceil((here.expiresAt - Date.now()) / 1000))}s</span>
+        </div>
+        <pre class="fire-cmd">${esc(here.command)}</pre>
+        <div class="fire-actions">
+          <button class="btn danger" type="button" data-action="fire-confirm">Confirm fire</button>
+          <button class="btn ghost small" type="button" data-action="fire-cancel">Disarm</button>
+          <span class="faint">Confirming runs exactly this command, once.</span>
+        </div>
+      </div>`;
+  }
+
+  if (here.phase === "running") {
+    return `
+      <div class="fire running" data-fire-state="running">
+        <div class="fire-head">
+          <span class="pulse-dot" aria-hidden="true"></span>
+          <span class="running-label">running</span>
+          <span class="faint" data-fire-pid>${here.pid ? `pid ${here.pid}` : "starting…"}</span>
+          <span class="spacer"></span>
+          <span class="faint tabular" data-fire-elapsed>0.0s</span>
+        </div>
+        <pre class="fire-cmd">${esc(here.command)}</pre>
+        <div class="sweep" aria-hidden="true"><i></i></div>
+      </div>`;
+  }
+
+  if (here.phase === "done") {
+    const r = here.result;
+    const ok = here.ok;
+    return `
+      <div class="fire result ${ok ? "ok" : "err"}" data-fire-state="${ok ? "ok" : "failed"}">
+        <div class="fire-head">
+          <span class="verdict-mark ${ok ? "ok" : "err"}" aria-hidden="true">${ok ? "✓" : "✕"}</span>
+          <span class="badge ${ok ? "accent" : "danger"}">${ok ? "succeeded" : "failed"}</span>
+          <span class="faint">${esc(r.outcome)}</span>
+        </div>
+        <pre class="fire-cmd">${esc(here.command)}</pre>
+        ${r.stdout ? `<div class="stream"><span class="eyebrow">stdout</span><pre class="outcome ok">${esc(r.stdout)}</pre></div>` : ""}
+        ${r.stderr ? `<div class="stream"><span class="eyebrow">stderr</span><pre class="outcome err">${esc(r.stderr)}</pre></div>` : ""}
+        <div class="fire-actions">
+          ${ok ? `<button class="btn primary" type="button" data-action="chain-further">Chain further from here</button>` : ""}
+          <button class="btn ghost small" type="button" data-action="fire-dismiss">Dismiss</button>
+          ${ok ? `<span class="faint">Continues from this step's destination, assuming it worked.</span>` : ""}
+        </div>
+      </div>`;
+  }
+
+  // refused: the arm or confirm was refused by the gate; the reason is shown and recorded in the log.
+  return `
+    <div class="fire dry" role="note" data-fire-state="refused">
+      <span class="badge danger">refused</span>
+      <span class="faint">${esc(here.reason)}</span>
+      <button class="btn ghost small" type="button" data-action="fire-dismiss">Dismiss</button>
+    </div>`;
+}
+
+function techniqueCard(step, ordinal, i, ctx, detail, context) {
+  const outcomes = ctx.state.log.filter((e) => e.candidate === detail.index && e.step === step.index && (e.kind === "built" || e.kind === "error"));
+  const last = outcomes[0];
+  const backendBadge = `<span class="badge accent" title="Backend that builds this step's command">${esc(step.backend_name)}</span>`;
+  const riskBadge = `<span class="badge" title="${esc(step.risk_source_text)}">risk: backend</span>`;
+  const foundVia = context.length
+    ? `<div class="found-via"><span class="found-via-label">found via</span> ${context.map((s) => esc(contextPhrase(s))).join(" · ")}</div>`
+    : "";
   const fields = step.editable_fields.map((f) => `
       <div class="editor-row">
         <span>${esc(f)}</span>
-        <input class="input" type="text" spellcheck="false" autocomplete="off" aria-label="${esc(f)} for step ${step.index + 1}"
+        <input class="input" type="text" spellcheck="false" autocomplete="off" aria-label="${esc(f)} for technique ${ordinal}"
           value="${esc(step.params[f] ?? "")}" data-enter="save-field">
         <button class="btn small" type="button" data-action="save-field" data-field="${esc(f)}">Save</button>
       </div>`).join("");
 
   return `
     <article class="step${step.choke ? " choke" : ""}" data-step="${step.index}" style="--i:${Math.min(i, 10)}">
-      <span class="step-no">${step.index + 1}</span>
+      <span class="step-no">${ordinal}</span>
       <div class="step-head">
         <span class="ability">${esc(step.ability)}</span>
         ${backendBadge}
         ${riskBadge}
         ${step.choke ? '<span class="badge accent">shared by every candidate</span>' : ""}
       </div>
+      ${foundVia}
       <div class="route">
         <span class="arrow">from</span>
         <span class="node">${esc(step.from_label)}<br><span class="faint">${esc(step.from)}</span></span>
@@ -160,10 +263,12 @@ function stepCard(step, i, ctx, detail) {
       <p class="rationale">${esc(step.rationale)}</p>
       <pre class="derivation">${esc(derivationText(step))}</pre>
 
-      <div class="editor" aria-label="Edit step ${step.index + 1}">
+      ${fireBlock(step, detail, ctx)}
+
+      <div class="editor" aria-label="Edit technique ${ordinal}">
         <div class="editor-row">
           <span>ability</span>
-          <input class="input" type="text" spellcheck="false" autocomplete="off" aria-label="ability for step ${step.index + 1}"
+          <input class="input" type="text" spellcheck="false" autocomplete="off" aria-label="ability for technique ${ordinal}"
             value="${esc(step.ability)}" data-enter="save-field">
           <button class="btn small" type="button" data-action="save-field" data-field="ability">Save</button>
         </div>
@@ -175,6 +280,25 @@ function stepCard(step, i, ctx, detail) {
         ${last ? `<pre class="outcome ${last.ok ? "ok" : "err"}">${esc(last.outcome)}</pre>` : ""}
       </div>
     </article>`;
+}
+
+/** Observed facts after the last technique, listed compactly so none are silently dropped. */
+function trailingBlock(trailing) {
+  if (trailing.length === 0) return "";
+  const items = trailing.map((s) => `<li>${esc(contextPhrase(s))}</li>`).join("");
+  return `<div class="observed-tail"><div class="eyebrow">observed facts with no technique after them</div><ul>${items}</ul></div>`;
+}
+
+function stepsHtml(detail, ctx) {
+  const { groups, trailing } = groupSteps(detail.steps);
+  if (groups.length === 0 && trailing.length === 0) {
+    return `<p class="muted">This chain has no steps.</p>`;
+  }
+  const cards = groups.map((g, i) => techniqueCard(g.technique, i + 1, i, ctx, detail, g.context)).join("");
+  const empty = groups.length === 0
+    ? `<p class="muted">This chain is only observed facts and names no technique, so there is nothing to fire.</p>`
+    : "";
+  return `${cards}${empty}${trailingBlock(trailing)}`;
 }
 
 export function detailHtml(ctx) {
@@ -192,7 +316,7 @@ export function detailHtml(ctx) {
       <div class="detail-title">
         <h2>candidate #${pad2(detail.index + 1)}</h2>
         ${detail.pareto ? '<span class="badge accent"><span class="pareto-mark">◆</span> Pareto front</span>' : '<span class="badge">dominated</span>'}
-        <span class="faint">${plural(detail.steps.length, "step")}</span>
+        <span class="faint">${plural(summary.techniques.length, "technique")}</span>
       </div>
       <span class="spacer"></span>
       <span class="panel-meta">${esc(summary.chain.join("  →  "))}</span>
@@ -203,8 +327,7 @@ export function detailHtml(ctx) {
       ${stat("Detection risk", num(detail.total_detection_risk), "sum across steps")}
       ${stat("Reversibility", num(detail.min_reversibility), "weakest step (minimum)")}
     </div>`;
-  const steps = detail.steps.map((s, i) => stepCard(s, i, ctx, detail)).join("");
-  return `${head}<div class="detail-scroll detail-enter">${stats}<div class="steps">${steps}</div></div>`;
+  return `${head}<div class="detail-scroll detail-enter">${stats}<div class="steps">${stepsHtml(detail, ctx)}</div></div>`;
 }
 
 export function render(ctx) {
@@ -212,6 +335,7 @@ export function render(ctx) {
   const shown = session.candidates.length ? visibleCandidates(session, state) : [];
   return `
     ${toolbar(ctx, shown.length, session.candidates.length)}
+    ${assumedBanner(session)}
     <section class="master-detail">
       ${listPanel(ctx, shown)}
       <div class="panel detail-panel" id="detailPanel">${detailHtml(ctx)}</div>
