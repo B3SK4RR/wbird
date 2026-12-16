@@ -12,7 +12,12 @@ pub enum QueryResult {
 ///   "NODES WHERE kind = <Kind>"    -> QueryResult::Nodes of every node id of that NodeKind
 ///                                      (<Kind> is one of: Target, Service, Credential, Access,
 ///                                      Hypothetical)
-/// Any other input -> Err("unsupported query".to_string())
+/// Any other input -> Err(UNSUPPORTED_QUERY_HELP) — the error spells out the two accepted
+/// forms verbatim rather than just "unsupported query", since the footer's syntax hint is easy
+/// to miss once the status bar has scrolled it out of view.
+const UNSUPPORTED_QUERY_HELP: &str =
+    "unsupported query — try: PATH FROM <id> TO <id>  or  NODES WHERE kind = <Kind> (Target, Service, Credential, Access, Hypothetical)";
+
 pub fn run_query(g: &FactGraph, query: &str) -> Result<QueryResult, String> {
     let parts: Vec<&str> = query.split_whitespace().collect();
     match parts.as_slice() {
@@ -27,7 +32,7 @@ pub fn run_query(g: &FactGraph, query: &str) -> Result<QueryResult, String> {
                 "Credential" => NodeKind::Credential,
                 "Access" => NodeKind::Access,
                 "Hypothetical" => NodeKind::Hypothetical,
-                _ => return Err("unsupported query".to_string()),
+                _ => return Err(UNSUPPORTED_QUERY_HELP.to_string()),
             };
             let ids = g
                 .graph
@@ -37,6 +42,6 @@ pub fn run_query(g: &FactGraph, query: &str) -> Result<QueryResult, String> {
                 .collect();
             Ok(QueryResult::Nodes(ids))
         }
-        _ => Err("unsupported query".to_string()),
+        _ => Err(UNSUPPORTED_QUERY_HELP.to_string()),
     }
 }
