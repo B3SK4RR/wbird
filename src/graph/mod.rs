@@ -33,6 +33,38 @@ mod tests {
         assert!((cost - 0.5).abs() < 1e-9, "expected cost 0.5 (has_service=0.0 + service_access=0.5), got {cost}");
     }
 
+    /// The actual gap being closed here: a target with zero recorded services/credentials/
+    /// access facts must still produce real, distinct candidate chains — one per backend that
+    /// could plausibly get an operator a foothold — each scored with that backend's own real
+    /// risk(), not a flat generic number. This is what lets wbird propose things Amban hasn't
+    /// discovered yet, instead of only re-chaining facts it already has.
+    #[test]
+    fn bare_target_still_yields_real_backend_scored_candidates() {
+        let mut f = FactSet::default();
+        f.targets.push(Target { id: 1, host: "10.10.11.99".into() });
+        let g = FactGraph::from_facts(&f);
+
+        let candidates = crate::coa::generate_candidates(
+            &g,
+            "target:10.10.11.99",
+            "hypothetical:foothold:10.10.11.99",
+            &std::collections::HashSet::new(),
+            5,
+            10,
+        );
+        // one candidate per phishing backend wired in model.rs (set, gophish, evilginx2, phishery)
+        assert_eq!(candidates.len(), 4);
+        let abilities: Vec<&str> = candidates.iter().map(|c| c.steps[0].ability.as_str()).collect();
+        for expected in ["set_spearphish", "gophish_launch_campaign", "evilginx2_launch", "phishery_inject"] {
+            assert!(abilities.contains(&expected), "missing candidate via {expected}: {abilities:?}");
+        }
+        // evilginx2's own declared risk() is (0.4, 1.0) — confirm the real per-backend number
+        // actually made it onto the candidate, not a flat generic bucket value.
+        let evilginx2 = candidates.iter().find(|c| c.steps[0].ability == "evilginx2_launch").unwrap();
+        assert!((evilginx2.total_detection_risk - 0.4).abs() < 1e-9);
+        assert!((evilginx2.min_reversibility - 1.0).abs() < 1e-9);
+    }
+
     #[test]
     fn query_dsl_basic() {
         let g = FactGraph::from_facts(&fixture());

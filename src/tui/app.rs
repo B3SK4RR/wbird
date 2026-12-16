@@ -64,6 +64,26 @@ impl App {
         }
     }
 
+    /// Jumps straight to a candidate index — what a mouse click on a candidates-list row does,
+    /// as opposed to select_next/select_prev's one-at-a-time keyboard navigation. Out-of-range
+    /// is silently ignored rather than panicking (a click can land past the last real row).
+    pub fn select_index(&mut self, i: usize) {
+        if i < self.candidates.len() {
+            self.selected = i;
+            self.step_focus = 0;
+            self.edit_target = EditTarget::Ability;
+        }
+    }
+
+    /// Jumps straight to a step index within the selected candidate — the mouse-click
+    /// equivalent of focus_next_step/focus_prev_step.
+    pub fn focus_step_index(&mut self, i: usize) {
+        if i < self.current_step_count() {
+            self.step_focus = i;
+            self.edit_target = EditTarget::Ability;
+        }
+    }
+
     fn current_step_count(&self) -> usize {
         self.candidates.get(self.selected).map(|c| c.steps.len()).unwrap_or(0)
     }

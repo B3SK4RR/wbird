@@ -10,7 +10,8 @@ pub enum QueryResult {
 /// Supports exactly two forms (case-sensitive keywords), nothing else:
 ///   "PATH FROM <id> TO <id>"       -> QueryResult::Path via shortest_path; Err if no path
 ///   "NODES WHERE kind = <Kind>"    -> QueryResult::Nodes of every node id of that NodeKind
-///                                      (<Kind> is one of: Target, Service, Credential, Access)
+///                                      (<Kind> is one of: Target, Service, Credential, Access,
+///                                      Hypothetical)
 /// Any other input -> Err("unsupported query".to_string())
 pub fn run_query(g: &FactGraph, query: &str) -> Result<QueryResult, String> {
     let parts: Vec<&str> = query.split_whitespace().collect();
@@ -25,6 +26,7 @@ pub fn run_query(g: &FactGraph, query: &str) -> Result<QueryResult, String> {
                 "Service" => NodeKind::Service,
                 "Credential" => NodeKind::Credential,
                 "Access" => NodeKind::Access,
+                "Hypothetical" => NodeKind::Hypothetical,
                 _ => return Err("unsupported query".to_string()),
             };
             let ids = g
