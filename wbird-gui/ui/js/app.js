@@ -2,6 +2,7 @@
 // Every number and sentence on screen comes from the wbird library through a Tauri command.
 
 import { wireDropzone } from "./dropzone.js";
+import { createSoundPlayer, readSoundPref, writeSoundPref } from "./sound.js";
 import { placeWindowControls } from "./titlebar.js";
 import { invoke, openChannel, setWindowTitle, hasRuntime, windowControl, isWindowMaximized, onWindowResized } from "./api.js";
 import { IDLE_FIRE, applyFireEvent, fireFooterText, fireElapsedText, createRunListener } from "./fire-events.js";
@@ -67,6 +68,26 @@ const viewEl = () => $("#view");
 const isMac = () => state.env.os === "macos";
 
 // ---------- toasts ----------
+
+// Tactile sounds are off until the user turns them on. The choice persists across launches.
+const sound = createSoundPlayer({ enabled: readSoundPref() });
+
+function paintSoundToggle() {
+  const label = sound.enabled ? "Sounds on" : "Sounds off";
+  const btn = document.getElementById("aboutSound");
+  if (btn) {
+    btn.textContent = label;
+    btn.setAttribute("aria-pressed", String(sound.enabled));
+  }
+}
+
+function toggleSound() {
+  sound.setEnabled(!sound.enabled);
+  writeSoundPref(sound.enabled);
+  paintSoundToggle();
+  toast(sound.enabled ? "Tactile sounds on" : "Tactile sounds off");
+  if (sound.enabled) sound.play("arm");
+}
 
 let toastTimer = 0;
 export function toast(message, kind = "ok") {
@@ -782,6 +803,7 @@ const actions = {
       f.note = reply.note;
       state.log = await loadLog();
       const extra = reply.recorded.length ? ` ${reply.recorded.length} new fact(s) recorded in the store.` : "";
+      sound.play(reply.ok ? "success" : "refuse");
       toast(reply.ok ? `Fired. The command exited 0.${extra}` : `Fired, but it did not succeed: ${reply.entry.outcome}`, reply.ok ? "ok" : "err");
     } catch (err) {
       run.close();
@@ -863,6 +885,10 @@ const actions = {
     const input = $("#queryInput");
     if (input) input.value = el.dataset.query;
     await actions.runQuery();
+  },
+
+  toggleSound() {
+    return toggleSound();
   },
 
   aboutOpen() {
@@ -947,9 +973,11 @@ async function armStep(step) {
     if (reply.armed) {
       state.fire = { candidate, step, phase: "armed", token: reply.token, expiresAt: reply.expires_at_ms, command: reply.gate.command ?? "", hosts: reply.gate.hosts };
       startArmTimer();
+      sound.play("arm");
       toast("Armed. Confirm fire to run this exact command.");
     } else {
       state.fire = { candidate, step, phase: "refused", reason: reply.gate.reason, command: reply.gate.command ?? "" };
+      sound.play("refuse");
       toast(reply.gate.reason, "err");
     }
     state.log = await loadLog();
@@ -982,6 +1010,7 @@ function paletteCommands() {
 
   TABS.forEach((t, i) => add(`tab-${t}`, "View", `Go to ${TAB_LABEL[t]}`, () => setTab(t), { keys: TAB_SHORTCUT_LABEL[i], keywords: "tab view" }));
   add("about", "App", "About wbird", () => actions.aboutOpen(), { keywords: "version" });
+  add("sounds", "App", sound.enabled ? "Turn tactile sounds off" : "Turn tactile sounds on", () => actions.toggleSound(), { keywords: "audio sound tone click" });
   add("win-min", "Window", "Minimize window", () => actions.winMinimize());
   add("win-max", "Window", "Maximize or restore window", () => actions.winMaximize());
 
@@ -1288,6 +1317,8 @@ document.addEventListener("keyup", (event) => {
 });
 $("#aboutBtn").addEventListener("click", () => $("#aboutDialog").showModal());
 $("#aboutClose").addEventListener("click", () => $("#aboutDialog").close());
+document.getElementById("aboutSound").addEventListener("click", () => toggleSound());
+paintSoundToggle();
 
 // The About dialog closes on a click on its backdrop.
 $("#aboutDialog").addEventListener("click", (event) => {
