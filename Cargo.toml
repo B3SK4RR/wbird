@@ -1,0 +1,18 @@
+[package]
+name = "wbird"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# Amban's own fact store is SQLite; read it the same way Amban writes it (bundled sqlite3, no
+# system dependency needed).
+rusqlite = { version = "0.32", features = ["bundled"] }
+# The attack-path graph itself: nodes = Amban facts, edges = abilities.
+petgraph = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
