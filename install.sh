@@ -205,13 +205,25 @@ ensure_rust
 run_step "building wbird (release)" cargo build --release
 # shellcheck disable=SC2086
 run_step "installing to /usr/local/bin/wbird" $SUDO install -m 0755 target/release/wbird /usr/local/bin/wbird
-# The workspace also builds the native GUI (wbird-gui). It's a nice-to-have on
-# top of the TUI, so a missing binary is a note, not a failed install.
-if [ -f target/release/wbird-gui ]; then
+# wbird-gui is a separate workspace member. This workspace's root is also a
+# package (a "hybrid" workspace), so the plain `cargo build --release` above only
+# builds the root `wbird` package and never touches wbird-gui. It needs its own
+# explicit build, and that build is allowed to fail: a box without the Tauri/
+# webview system libraries can't link wbird-gui, and that must not take the
+# always-reliable wbird TUI install down with it. So this doesn't go through
+# run_step (which aborts the script on failure).
+gui_log="$(mktemp)"
+printf '  -> building wbird-gui (release)...\n'
+if cargo build --release -p wbird-gui >"$gui_log" 2>&1; then
+  printf '  %s✓%s building wbird-gui (release)\n' "$C_GREEN" "$C_RESET"
+  # shellcheck disable=SC2086
   run_step "installing to /usr/local/bin/wbird-gui" $SUDO install -m 0755 target/release/wbird-gui /usr/local/bin/wbird-gui
 else
-  echo "note: wbird-gui wasn't built on this box (no target/release/wbird-gui) - only the plain wbird TUI is installed"
+  printf '  %s·%s wbird-gui did not build on this box (likely missing webview libs) - only the plain wbird TUI is installed\n' "$C_DIM" "$C_RESET"
+  echo "${C_DIM}--- wbird-gui build output (last 20 lines) ---${C_RESET}"
+  tail -n 20 "$gui_log"
 fi
+rm -f "$gui_log"
 ensure_on_path /usr/local/bin
 echo "installed: $(command -v wbird || echo /usr/local/bin/wbird)"
 if [ -x /usr/local/bin/wbird-gui ]; then
