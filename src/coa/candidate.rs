@@ -1,3 +1,5 @@
+use crate::backends::AbilityParams;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct OperationStep {
     pub from: String,
@@ -6,6 +8,9 @@ pub struct OperationStep {
     pub cost: f64,
     pub detection_risk: f64,
     pub reversibility: f64,
+    /// Operator-editable parameters for whichever backend `ability` resolves to (see
+    /// `backends::find`). Empty until the operator edits a field in the TUI.
+    pub params: AbilityParams,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -30,6 +35,14 @@ impl Operation {
     pub fn edit_step(&mut self, index: usize, ability: String) -> Result<(), String> {
         let step = self.steps.get_mut(index).ok_or_else(|| "step index out of range".to_string())?;
         step.ability = ability;
+        Ok(())
+    }
+
+    /// Sets one named parameter on one step — e.g. editing `rhosts` on a `metasploit_exploit`
+    /// step without touching its ability name or any other step/candidate.
+    pub fn edit_param(&mut self, index: usize, key: &str, value: String) -> Result<(), String> {
+        let step = self.steps.get_mut(index).ok_or_else(|| "step index out of range".to_string())?;
+        step.params.0.insert(key.to_string(), value);
         Ok(())
     }
 }

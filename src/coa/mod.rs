@@ -58,9 +58,10 @@ mod tests {
 
     #[test]
     fn choke_points_finds_a_shared_edge_across_hand_built_candidates() {
-        let shared = OperationStep { from: "a".into(), to: "b".into(), ability: "x".into(), cost: 1.0, detection_risk: 0.1, reversibility: 0.9 };
-        let only_in_one = OperationStep { from: "b".into(), to: "c".into(), ability: "y".into(), cost: 1.0, detection_risk: 0.1, reversibility: 0.9 };
-        let only_in_two = OperationStep { from: "b".into(), to: "d".into(), ability: "z".into(), cost: 1.0, detection_risk: 0.1, reversibility: 0.9 };
+        let params = crate::backends::AbilityParams::new();
+        let shared = OperationStep { from: "a".into(), to: "b".into(), ability: "x".into(), cost: 1.0, detection_risk: 0.1, reversibility: 0.9, params: params.clone() };
+        let only_in_one = OperationStep { from: "b".into(), to: "c".into(), ability: "y".into(), cost: 1.0, detection_risk: 0.1, reversibility: 0.9, params: params.clone() };
+        let only_in_two = OperationStep { from: "b".into(), to: "d".into(), ability: "z".into(), cost: 1.0, detection_risk: 0.1, reversibility: 0.9, params };
         let op1 = Operation::from_steps(vec![shared.clone(), only_in_one]);
         let op2 = Operation::from_steps(vec![shared.clone(), only_in_two]);
         let points = choke_points(&[op1, op2]);

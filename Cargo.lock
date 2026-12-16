@@ -764,6 +764,7 @@ dependencies = [
 name = "wbird"
 version = "0.1.0"
 dependencies = [
+ "crossterm",
  "petgraph",
  "ratatui",
  "rusqlite",
