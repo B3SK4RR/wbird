@@ -20,7 +20,7 @@ impl Ability for Set {
     }
 
     fn risk(&self) -> RiskScore {
-        RiskScore { detection_risk: 0.6, reversibility: 0.5 }
+        RiskScore { detection_risk: 0.6, reversibility: 0.5, blast_radius: 1.0 }
     }
 }
 

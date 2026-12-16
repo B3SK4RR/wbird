@@ -27,7 +27,7 @@ impl Ability for Metasploit {
     }
 
     fn risk(&self) -> RiskScore {
-        RiskScore { detection_risk: 0.7, reversibility: 0.3 }
+        RiskScore { detection_risk: 0.7, reversibility: 0.3, blast_radius: 0.9 }
     }
 }
 

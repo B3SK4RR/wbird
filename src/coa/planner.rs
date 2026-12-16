@@ -60,7 +60,7 @@ fn dfs(
             continue;
         }
         let from_data = &g.graph[current];
-        let (detection_risk, reversibility) = edge_risk(&edge.weight().ability);
+        let (detection_risk, reversibility, blast_radius) = edge_risk(&edge.weight().ability);
         path.push(OperationStep {
             from: from_data.id.clone(),
             to: next_data.id.clone(),
@@ -68,6 +68,7 @@ fn dfs(
             cost: edge.weight().cost,
             detection_risk,
             reversibility,
+            blast_radius,
             params: crate::backends::AbilityParams::new(),
         });
         dfs(search, next, depth_left - 1, visited, path, results);
@@ -145,6 +146,7 @@ pub struct StepDetail {
     pub cost: f64,
     pub detection_risk: f64,
     pub reversibility: f64,
+    pub blast_radius: f64,
     /// Fact label of the `from` node (`derivation`), when the node exists in the graph.
     pub from_derivation: Option<String>,
     /// Fact label of the `to` node (`derivation`), when the node exists in the graph.
@@ -162,6 +164,7 @@ pub struct CandidateDetail {
     pub total_cost: f64,
     pub total_detection_risk: f64,
     pub min_reversibility: f64,
+    pub total_blast_radius: f64,
     pub steps: Vec<StepDetail>,
 }
 
@@ -172,6 +175,7 @@ pub fn candidate_detail(g: &FactGraph, candidate: &Operation) -> CandidateDetail
         total_cost: candidate.total_cost,
         total_detection_risk: candidate.total_detection_risk,
         min_reversibility: candidate.min_reversibility,
+        total_blast_radius: candidate.total_blast_radius,
         steps: (0..candidate.steps.len()).filter_map(|i| step_detail(g, candidate, i)).collect(),
     }
 }
@@ -197,8 +201,8 @@ pub fn step_detail(g: &FactGraph, candidate: &Operation, index: usize) -> Option
         RiskSource::GenericBucket => "the generic bucket for an observed-fact edge",
     };
     let rationale = format!(
-        "from {from_text} to {to_text} via {via}; detection risk {:.2} and reversibility {:.2} come from {basis}; step cost {:.2}",
-        step.detection_risk, step.reversibility, step.cost
+        "from {from_text} to {to_text} via {via}; detection risk {:.2}, reversibility {:.2} and blast radius {:.2} come from {basis}; step cost {:.2}",
+        step.detection_risk, step.reversibility, step.blast_radius, step.cost
     );
     Some(StepDetail {
         index,
@@ -211,6 +215,7 @@ pub fn step_detail(g: &FactGraph, candidate: &Operation, index: usize) -> Option
         cost: step.cost,
         detection_risk: step.detection_risk,
         reversibility: step.reversibility,
+        blast_radius: step.blast_radius,
         from_derivation,
         to_derivation,
         params: step.params.clone(),
