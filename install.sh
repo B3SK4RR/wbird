@@ -180,7 +180,7 @@ ensure_c_toolchain() {
 # prerequisites). Never exits: if this fails, the wbird-gui build attempt that
 # follows is still the arbiter, and its graceful fallback is the backstop.
 ensure_gui_build_deps() {
-  if have pkg-config && pkg-config --exists glib-2.0 webkit2gtk-4.1 javascriptcoregtk-4.1; then
+  if have pkg-config && pkg-config --exists glib-2.0 gtk+-3.0 webkit2gtk-4.1 javascriptcoregtk-4.1; then
     printf '  %s✓%s wbird-gui webview libraries already present\n' "$C_GREEN" "$C_RESET"
     return 0
   fi
@@ -188,16 +188,16 @@ ensure_gui_build_deps() {
     # shellcheck disable=SC2086  # $SUDO is intentionally unquoted: empty when already root
     best_effort "installing wbird-gui webview libraries (apt update)" $SUDO apt-get update -qq
     # shellcheck disable=SC2086
-    best_effort "installing wbird-gui webview libraries" $SUDO apt-get install -y libwebkit2gtk-4.1-dev libglib2.0-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+    best_effort "installing wbird-gui webview libraries" $SUDO apt-get install -y libwebkit2gtk-4.1-dev libglib2.0-dev libgtk-3-dev pkg-config build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
   elif have dnf; then
     # shellcheck disable=SC2086
-    best_effort "installing wbird-gui webview libraries" $SUDO dnf install -y webkit2gtk4.1-devel glib2-devel openssl-devel curl wget file libappindicator-gtk3-devel librsvg2-devel libxdo-devel
+    best_effort "installing wbird-gui webview libraries" $SUDO dnf install -y webkit2gtk4.1-devel glib2-devel gtk3-devel pkgconf-pkg-config openssl-devel curl wget file libappindicator-gtk3-devel librsvg2-devel libxdo-devel
   elif have pacman; then
     # shellcheck disable=SC2086
-    best_effort "installing wbird-gui webview libraries" $SUDO pacman -Sy --noconfirm --needed webkit2gtk-4.1 glib2 base-devel curl wget file openssl libayatana-appindicator librsvg
+    best_effort "installing wbird-gui webview libraries" $SUDO pacman -Sy --noconfirm --needed webkit2gtk-4.1 glib2 gtk3 pkgconf base-devel curl wget file openssl libayatana-appindicator librsvg
   elif have apk; then
     # shellcheck disable=SC2086
-    best_effort "installing wbird-gui webview libraries" $SUDO apk add --no-cache build-base webkit2gtk-4.1-dev glib-dev curl wget file openssl libayatana-appindicator-dev librsvg
+    best_effort "installing wbird-gui webview libraries" $SUDO apk add --no-cache build-base webkit2gtk-4.1-dev glib-dev gtk+3.0-dev pkgconfig curl wget file openssl libayatana-appindicator-dev librsvg
   fi
   return 0
 }
