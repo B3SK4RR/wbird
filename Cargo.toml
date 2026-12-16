@@ -1,7 +1,22 @@
+[workspace]
+members = [".", "wbird-gui"]
+resolver = "2"
+
 [package]
 name = "wbird"
 version = "0.1.0"
 edition = "2021"
+
+# One crate, two targets: the reusable core (fact-store reading, FactGraph, COA generation, query
+# DSL, derivation, TUI app state) lives in the library so a future GUI frontend can depend on it;
+# the binary is a thin CLI over that library.
+[lib]
+name = "wbird"
+path = "src/lib.rs"
+
+[[bin]]
+name = "wbird"
+path = "src/main.rs"
 
 [dependencies]
 # Amban's own fact store is SQLite; read it the same way Amban writes it (bundled sqlite3, no
