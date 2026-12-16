@@ -21,6 +21,18 @@
   --line-strong: rgba(170, 255, 236, 0.16);
   --inset-hi: inset 0 1px 0 rgba(255, 255, 255, 0.035);
 
+  /* Physical thickness. A raised surface catches light along its top edge (the hairline), and a
+     darker rim sits just outside its border, so it reads as an edge rather than a flat rectangle. */
+  --hairline: rgba(255, 255, 255, 0.12);
+  --rim: 0 0 0 1px rgba(0, 0, 0, 0.55);
+
+  /* The solid canvas: a faint teal light from the top corners over a grid. */
+  --canvas-paint:
+    radial-gradient(1100px 560px at 0% -12%, rgba(57, 230, 194, 0.085), transparent 62%),
+    radial-gradient(900px 500px at 105% 0%, rgba(57, 230, 194, 0.045), transparent 60%),
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.012) 0 1px, transparent 1px 28px),
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.012) 0 1px, transparent 1px 28px);
+
   --text: #d4e1e9;
   --text-2: #92a3b1;
   --text-3: #5a6b79;
@@ -74,11 +86,7 @@ button, input, select { font: inherit; color: inherit; }
 .app {
   display: flex; flex-direction: column; height: 100vh; min-width: 0; overflow: hidden;
   border-radius: 12px; border: 1px solid var(--line-strong); background-color: var(--bg-0);
-  background-image:
-    radial-gradient(1100px 560px at 0% -12%, rgba(57, 230, 194, 0.085), transparent 62%),
-    radial-gradient(900px 500px at 105% 0%, rgba(57, 230, 194, 0.045), transparent 60%),
-    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.012) 0 1px, transparent 1px 28px),
-    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.012) 0 1px, transparent 1px 28px);
+  background-image: var(--canvas-paint);
 }
 
 .mono { font-family: var(--font-mono); font-feature-settings: "zero" 1; }
@@ -96,8 +104,9 @@ button, input, select { font: inherit; color: inherit; }
   height: 58px;
   padding: 0 18px 0 18px;
   background: linear-gradient(180deg, rgba(20, 28, 37, 0.92), rgba(12, 17, 23, 0.92));
+  border-top: 1px solid var(--hairline);
   border-bottom: 1px solid var(--line);
-  box-shadow: var(--inset-hi), 0 10px 30px -18px rgba(0, 0, 0, 0.8);
+  box-shadow: var(--inset-hi), var(--rim), 0 10px 30px -18px rgba(0, 0, 0, 0.8);
   position: relative;
   z-index: 2;
 }
@@ -197,8 +206,9 @@ button, input, select { font: inherit; color: inherit; }
 .panel {
   background: linear-gradient(180deg, var(--bg-2), var(--bg-1));
   border: 1px solid var(--line);
+  border-top-color: var(--hairline);
   border-radius: var(--radius);
-  box-shadow: var(--inset-hi), 0 18px 40px -28px rgba(0, 0, 0, 0.9);
+  box-shadow: var(--inset-hi), var(--rim), 0 18px 40px -28px rgba(0, 0, 0, 0.9);
   min-height: 0;
 }
 
@@ -274,7 +284,8 @@ button, input, select { font: inherit; color: inherit; }
 
 .cand-toolbar {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 14px;
-  background: var(--bg-1); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--inset-hi);
+  background: var(--bg-1); border: 1px solid var(--line); border-top-color: var(--hairline); border-radius: var(--radius);
+  box-shadow: var(--inset-hi), var(--rim);
 }
 .field { display: inline-flex; align-items: center; gap: 8px; }
 .field > label { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-3); }
@@ -301,6 +312,15 @@ button, input, select { font: inherit; color: inherit; }
   transition: background-color 140ms var(--ease), border-color 140ms var(--ease);
 }
 .cand-row:hover { background: rgba(255, 255, 255, 0.025); }
+
+/* Spotlight: a soft light that follows the pointer across a row (see motion/spotlight.js). It sits under
+   the row's text (z-index -1 inside the row's own stacking context) and fades in while hovered. */
+.spot { position: relative; isolation: isolate; }
+.spot::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: -1;
+  background: radial-gradient(150px circle at var(--spot-x, 50%) var(--spot-y, 50%), rgba(57, 230, 194, 0.13), transparent 70%);
+  opacity: var(--spot-o, 0); transition: opacity 200ms var(--ease);
+}
 .cand-row[aria-selected="true"] { background: linear-gradient(90deg, var(--accent-soft), rgba(57, 230, 194, 0.02) 70%); border-color: var(--accent-line); box-shadow: var(--inset-hi); }
 .cand-row[aria-selected="true"]::before { content: ""; position: absolute; left: -1px; top: 8px; bottom: 8px; width: 2px; border-radius: 2px; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
 .cand-row .idx { font-family: var(--font-mono); font-size: 11.5px; color: var(--text-3); display: flex; align-items: center; gap: 6px; }
@@ -334,7 +354,7 @@ button, input, select { font: inherit; color: inherit; }
 .steps { display: flex; flex-direction: column; gap: 0; }
 .step {
   position: relative; padding: 14px 16px 14px 46px; border-radius: 10px; background: var(--bg-0);
-  border: 1px solid var(--line); box-shadow: var(--inset-hi); margin-bottom: 10px;
+  border: 1px solid var(--line); border-top-color: var(--hairline); box-shadow: var(--inset-hi), var(--rim); margin-bottom: 10px;
   animation: rise 280ms var(--ease) both; animation-delay: calc(var(--i, 0) * 60ms);
 }
 .step.choke { border-color: var(--accent-line); box-shadow: var(--inset-hi), 0 0 0 1px var(--accent-soft), 0 0 28px -16px rgba(57, 230, 194, 0.7); }
@@ -396,7 +416,7 @@ button, input, select { font: inherit; color: inherit; }
 /* ---------- Facts tab ---------- */
 
 .facts-layout { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 14px; }
-.query-bar { display: flex; gap: 10px; align-items: center; padding: 12px 14px; background: var(--bg-1); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--inset-hi); flex-wrap: wrap; }
+.query-bar { display: flex; gap: 10px; align-items: center; padding: 12px 14px; background: var(--bg-1); border: 1px solid var(--line); border-top-color: var(--hairline); border-radius: var(--radius); box-shadow: var(--inset-hi), var(--rim); flex-wrap: wrap; }
 .query-bar .input { flex: 1; min-width: 320px; }
 .examples { display: flex; gap: 6px; flex-wrap: wrap; width: 100%; }
 .example { appearance: none; cursor: pointer; font-family: var(--font-mono); font-size: 11px; color: var(--text-2); padding: 4px 8px; border-radius: 6px; background: var(--bg-0); border: 1px dashed var(--line-strong); }
@@ -431,7 +451,7 @@ td.dim { color: var(--text-2); }
 /* ---------- Engagements ---------- */
 
 .eng-layout { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; align-content: start; padding-right: 4px; scrollbar-width: thin; scrollbar-color: var(--bg-4) transparent; }
-.eng-card { padding: 16px 16px 14px; display: flex; flex-direction: column; gap: 12px; animation: rise 300ms var(--ease) both; animation-delay: calc(var(--i, 0) * 40ms); }
+.eng-card { padding: 16px 16px 14px; display: flex; flex-direction: column; gap: 12px; border-top-color: var(--hairline); box-shadow: var(--inset-hi), var(--rim); animation: rise 300ms var(--ease) both; animation-delay: calc(var(--i, 0) * 40ms); }
 .eng-card.active { border-color: var(--accent-line); box-shadow: var(--inset-hi), var(--accent-glow); }
 .eng-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .eng-id { font-family: var(--font-mono); font-size: 22px; font-weight: 600; color: var(--text); letter-spacing: -0.02em; }
@@ -503,7 +523,7 @@ td.dim { color: var(--text-2); }
 .toast {
   position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 16px); opacity: 0; pointer-events: none;
   padding: 10px 16px; border-radius: 10px; background: var(--bg-3); border: 1px solid var(--accent-line); color: var(--text);
-  font-size: 12.5px; box-shadow: 0 16px 40px -12px rgba(0, 0, 0, 0.8), var(--accent-glow);
+  font-size: 12.5px; border-top-color: var(--hairline); box-shadow: var(--rim), 0 16px 40px -12px rgba(0, 0, 0, 0.8), var(--accent-glow);
   transition: opacity 200ms var(--ease), transform 200ms var(--ease);
   max-width: min(640px, calc(100vw - 40px));
 }
@@ -519,8 +539,8 @@ td.dim { color: var(--text-2); }
 .palette-layer[hidden] { display: none; }
 .palette {
   width: min(620px, calc(100vw - 48px)); max-height: 62vh; display: flex; flex-direction: column; overflow: hidden;
-  background: linear-gradient(180deg, var(--bg-3), var(--bg-1)); border: 1px solid var(--line-strong); border-radius: 13px;
-  box-shadow: var(--inset-hi), 0 40px 90px -24px rgba(0, 0, 0, 0.95), var(--accent-glow);
+  background: linear-gradient(180deg, var(--bg-3), var(--bg-1)); border: 1px solid var(--line-strong); border-top-color: var(--hairline); border-radius: 13px;
+  box-shadow: var(--inset-hi), var(--rim), 0 40px 90px -24px rgba(0, 0, 0, 0.95), var(--accent-glow);
 }
 .palette-field { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
 .palette-prompt { font-family: var(--font-mono); font-size: 15px; color: var(--accent); }
@@ -561,7 +581,7 @@ td.dim { color: var(--text-2); }
 dialog.about { border: 0; padding: 0; background: transparent; color: var(--text); }
 dialog.about::backdrop { background: rgba(3, 5, 8, 0.7); backdrop-filter: blur(3px); }
 dialog.about[open] { animation: rise 260ms var(--ease) both; }
-.about-card { width: min(420px, 86vw); padding: 24px; background: linear-gradient(180deg, var(--bg-3), var(--bg-1)); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: var(--inset-hi), 0 40px 80px -20px rgba(0, 0, 0, 0.9); display: flex; flex-direction: column; gap: 14px; }
+.about-card { width: min(420px, 86vw); padding: 24px; background: linear-gradient(180deg, var(--bg-3), var(--bg-1)); border: 1px solid var(--line-strong); border-top-color: var(--hairline); border-radius: 14px; box-shadow: var(--inset-hi), var(--rim), 0 40px 80px -20px rgba(0, 0, 0, 0.9); display: flex; flex-direction: column; gap: 14px; }
 .about-mark pre { margin: 0; font-family: var(--font-mono); font-size: 14px; color: var(--accent); line-height: 1.3; text-shadow: 0 0 12px rgba(57, 230, 194, 0.5); }
 .about-line { margin: 0; font-size: 14px; color: var(--text); }
 .about-meta { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; font-size: 12px; }
@@ -625,6 +645,14 @@ dialog.about[open] { animation: rise 260ms var(--ease) both; }
 .fire.result.ok { border-color: var(--accent-line); background: linear-gradient(180deg, rgba(57, 230, 194, 0.06), var(--bg-1) 60%); }
 .fire.result.err { border-color: rgba(255, 107, 122, 0.45); }
 .fire.refused, .fire[data-fire-state="refused"] { border-color: rgba(255, 107, 122, 0.35); }
+
+/* Native backdrop (macOS vibrancy, Windows Mica or acrylic). Only the outer chrome is translucent, so the
+   OS material shows through the top bar, the status bar and the telemetry footer. The content canvas
+   stays solid and opaque. Where no backdrop was applied (Linux), the page keeps its opaque colors. */
+html[data-backdrop="native"] .app { background-color: transparent; background-image: none; }
+html[data-backdrop="native"] .topbar { background: rgba(12, 17, 23, 0.55); }
+html[data-backdrop="native"] .statusbar, html[data-backdrop="native"] .telemetry { background: rgba(10, 14, 19, 0.5); }
+html[data-backdrop="native"] .view { background-color: var(--bg-0); background-image: var(--canvas-paint); }
 
 @media (max-width: 1180px) {
   .master-detail { grid-template-columns: minmax(320px, 1fr) minmax(0, 1.2fr); }

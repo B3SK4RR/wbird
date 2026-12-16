@@ -116,7 +116,7 @@ function row(c, i, maxCost, maxRisk, maxBlast, minCost, selected, key) {
   const risky = maxRisk > 0 && c.total_detection_risk / maxRisk >= 0.75;
   const headline = c.techniques.length ? c.techniques.join(" → ") : "(no techniques)";
   return `
-    <button class="cand-row" type="button" role="option" aria-selected="${selected ? "true" : "false"}"
+    <button class="cand-row spot" type="button" role="option" aria-selected="${selected ? "true" : "false"}"
       data-action="select" data-index="${c.index}" data-key="${esc(key)}">
       <span class="idx">
         <span class="pareto-mark"${c.pareto ? ' title="On the Pareto front"' : ' style="opacity:0" aria-hidden="true"'}>◆</span>
