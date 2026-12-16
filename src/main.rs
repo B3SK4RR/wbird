@@ -8,19 +8,20 @@ mod tui;
 use std::collections::HashSet;
 use std::io::stdout;
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{execute, ExecutableCommand};
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 
-use tui::{App, UiState};
+use tui::{App, Theme, UiState};
 
 struct Args {
     db_path: String,
     from: Option<String>,
     to: Option<String>,
     demo: bool,
+    theme: String,
 }
 
 fn parse_args() -> Args {
@@ -28,12 +29,14 @@ fn parse_args() -> Args {
     let mut from = None;
     let mut to = None;
     let mut demo = false;
+    let mut theme = "dark".to_string();
     let mut iter = std::env::args().skip(1);
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--from" => from = iter.next(),
             "--to" => to = iter.next(),
             "--demo" => demo = true,
+            "--theme" => theme = iter.next().unwrap_or(theme),
             other => db_path = Some(other.to_string()),
         }
     }
@@ -42,6 +45,7 @@ fn parse_args() -> Args {
         from,
         to,
         demo,
+        theme,
     }
 }
 
@@ -118,7 +122,7 @@ fn run_demo(db_path: &str) {
     println!("end-to-end pass: ok");
 }
 
-fn run_interactive(db_path: &str, from_override: Option<String>, to_override: Option<String>) -> std::io::Result<()> {
+fn run_interactive(db_path: &str, from_override: Option<String>, to_override: Option<String>, theme_name: &str) -> std::io::Result<()> {
     let facts = graph::load_from_sqlite(db_path).map_err(std::io::Error::other)?;
     let g = graph::FactGraph::from_facts(&facts);
 
@@ -138,16 +142,18 @@ fn run_interactive(db_path: &str, from_override: Option<String>, to_override: Op
         _ => "no credential/access-level facts yet — nothing to chain toward; try / to query the graph".to_string(),
     };
     let mut ui_state = UiState::default();
+    let theme = Theme::by_name(theme_name);
 
     enable_raw_mode()?;
     let mut out = stdout();
-    execute!(out, EnterAlternateScreen)?;
+    execute!(out, EnterAlternateScreen, crossterm::event::EnableMouseCapture)?;
     let backend = CrosstermBackend::new(out);
     let mut terminal = Terminal::new(backend)?;
 
-    let result = event_loop(&mut terminal, &mut app, &mut ui_state, &g);
+    let result = event_loop(&mut terminal, &mut app, &mut ui_state, &g, &theme);
 
     disable_raw_mode()?;
+    terminal.backend_mut().execute(crossterm::event::DisableMouseCapture)?;
     terminal.backend_mut().execute(LeaveAlternateScreen)?;
     terminal.show_cursor()?;
 
@@ -159,11 +165,29 @@ fn event_loop(
     app: &mut App,
     ui_state: &mut UiState,
     g: &graph::FactGraph,
+    theme: &Theme,
 ) -> std::io::Result<()> {
+    let mut regions = tui::layout(ratatui::layout::Rect::default());
     loop {
-        terminal.draw(|f| tui::draw(f, app, ui_state))?;
+        terminal.draw(|f| {
+            regions = tui::layout(f.area());
+            tui::draw(f, app, ui_state, theme);
+        })?;
 
-        let Event::Key(key) = event::read()? else { continue };
+        let ev = event::read()?;
+
+        if let Event::Mouse(m) = &ev {
+            if m.kind == MouseEventKind::Down(MouseButton::Left) {
+                if let Some(i) = tui::ui::candidate_row_at(&regions, m.column, m.row) {
+                    app.select_index(i);
+                } else if let Some(i) = tui::ui::chain_row_at(&regions, m.column, m.row) {
+                    app.focus_step_index(i);
+                }
+            }
+            continue;
+        }
+
+        let Event::Key(key) = ev else { continue };
         if key.kind != KeyEventKind::Press {
             continue;
         }
@@ -222,7 +246,7 @@ fn event_loop(
             KeyCode::Tab => app.cycle_edit_target(),
             KeyCode::Enter => app.start_edit(),
             KeyCode::Char('d') => app.dispatch_selected(),
-            KeyCode::Char('/') => {
+            KeyCode::Char('/') | KeyCode::Char(':') => {
                 ui_state.query_mode = true;
                 ui_state.query_buffer.clear();
             }
@@ -237,7 +261,7 @@ fn main() {
         run_demo(&args.db_path);
         return;
     }
-    if let Err(e) = run_interactive(&args.db_path, args.from, args.to) {
+    if let Err(e) = run_interactive(&args.db_path, args.from, args.to, &args.theme) {
         eprintln!("wbird: {e}");
         std::process::exit(1);
     }

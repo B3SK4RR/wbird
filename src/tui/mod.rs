@@ -1,8 +1,10 @@
 pub mod app;
+pub mod theme;
 pub mod ui;
 
 pub use app::{App, Dispatched, EditTarget};
-pub use ui::{draw, UiState};
+pub use theme::Theme;
+pub use ui::{draw, layout, Regions, UiState};
 
 #[cfg(test)]
 mod tests {
@@ -38,20 +40,21 @@ mod tests {
         let mut terminal = Terminal::new(backend).unwrap();
 
         let ui_state = UiState::default();
+        let theme = Theme::dark();
 
         app.select_next();
         assert_eq!(app.selected, 1);
-        terminal.draw(|f| draw(f, &app, &ui_state)).unwrap();
+        terminal.draw(|f| draw(f, &app, &ui_state, &theme)).unwrap();
 
         app.start_edit();
         for c in "custom_ability".chars() {
             app.push_edit_char(c);
         }
         app.commit_edit().unwrap();
-        terminal.draw(|f| draw(f, &app, &ui_state)).unwrap();
+        terminal.draw(|f| draw(f, &app, &ui_state, &theme)).unwrap();
 
         app.dispatch_selected();
-        terminal.draw(|f| draw(f, &app, &ui_state)).unwrap();
+        terminal.draw(|f| draw(f, &app, &ui_state, &theme)).unwrap();
 
         assert_eq!(app.dispatch_log.len(), 1);
         assert_eq!(app.dispatch_log[0].ability, "custom_ability");

@@ -10,6 +10,10 @@ pub enum NodeKind {
     Service,
     Credential,
     Access,
+    /// Not an observed Amban fact — a node the graph is proposing: "a backend could get you
+    /// here, nothing proves it yet." Lets COA generation chain through things Amban hasn't
+    /// discovered, not just facts it already has.
+    Hypothetical,
 }
 
 #[derive(Debug, Clone)]
@@ -141,11 +145,76 @@ impl FactGraph {
             }
         }
 
+        add_hypothetical_edges(&mut graph, &mut index, facts, &hosts);
+
         FactGraph { graph, index }
     }
 
     pub fn node_index(&self, id: &str) -> Option<NodeIndex> {
         self.index.get(id).copied()
+    }
+}
+
+/// Edge cost for a step nothing proves yet — higher than any already-observed fact edge
+/// (those run 0.0-1.0) to reflect that it's an attempt, not a confirmed result. Not learned,
+/// just a human-picked v1 number, same spirit as `risk_table`.
+const HYPOTHETICAL_PHISH_COST: f64 = 2.0;
+const HYPOTHETICAL_EXPLOIT_COST: f64 = 1.5;
+const HYPOTHETICAL_PAYLOAD_COST: f64 = 1.0;
+
+fn hyp_edge(graph: &mut DiGraph<NodeData, EdgeData>, from: NodeIndex, to: NodeIndex, ability: &str, cost: f64) {
+    // detection_risk/reversibility aren't stored on the edge — planner::dfs looks them up live
+    // from `ability` via risk_table::edge_risk, which now checks the real backend registry.
+    graph.add_edge(from, to, EdgeData { ability: ability.to_string(), cost });
+}
+
+/// Proposes next-action edges a backend *could* take, that Amban hasn't recorded as a fact:
+/// phishing-based initial access from every target, and an exploit attempt from every open
+/// service, each landing on its own `Hypothetical` node so a COA candidate can chain through
+/// (or past) something nobody has proven yet — distinct from the fact-derived edges above,
+/// which only ever restate what Amban already observed.
+fn add_hypothetical_edges(
+    graph: &mut DiGraph<NodeData, EdgeData>,
+    index: &mut HashMap<String, NodeIndex>,
+    facts: &FactSet,
+    hosts: &HashMap<i64, &str>,
+) {
+    let mut get_or_add = |graph: &mut DiGraph<NodeData, EdgeData>, index: &mut HashMap<String, NodeIndex>, id: String, label: String| -> NodeIndex {
+        if let Some(&ix) = index.get(&id) {
+            return ix;
+        }
+        let ix = graph.add_node(NodeData { id: id.clone(), kind: NodeKind::Hypothetical, label });
+        index.insert(id, ix);
+        ix
+    };
+
+    // Tier 1: initial access via social engineering — available from any target, whether or
+    // not Amban has found a single open service on it yet. Several backends compete to get to
+    // the same foothold, each with its own real risk/reversibility — genuine alternative routes.
+    for t in &facts.targets {
+        let t_ix = index[&format!("target:{}", t.host)];
+        let foothold_id = format!("hypothetical:foothold:{}", t.host);
+        let foothold_ix = get_or_add(graph, index, foothold_id, format!("possible foothold on {} via phishing", t.host));
+        for ability in ["set_spearphish", "gophish_launch_campaign", "evilginx2_launch", "phishery_inject"] {
+            hyp_edge(graph, t_ix, foothold_ix, ability, HYPOTHETICAL_PHISH_COST);
+        }
+
+        // Tier 3: once there's a foothold (phished or exploited — the node is shared), a
+        // payload-delivery backend can turn it into a stabilized access node.
+        let access_id = format!("hypothetical:access:{}", t.host);
+        let access_ix = get_or_add(graph, index, access_id, format!("possible stabilized access on {}", t.host));
+        for ability in ["shellforge_mutate", "scarecrow_loader", "evilclippy_stomp"] {
+            hyp_edge(graph, foothold_ix, access_ix, ability, HYPOTHETICAL_PAYLOAD_COST);
+        }
+    }
+
+    // Tier 2: an exploit attempt against any open service, landing on the same shared foothold
+    // node for that host (an exploited service is just another route to the same foothold).
+    for s in &facts.services {
+        let Some(host) = hosts.get(&s.target_id) else { continue };
+        let Some(&s_ix) = index.get(&format!("service:{}:{}:{}", host, s.port, s.proto)) else { continue };
+        let Some(&foothold_ix) = index.get(&format!("hypothetical:foothold:{host}")) else { continue };
+        hyp_edge(graph, s_ix, foothold_ix, "metasploit_exploit", HYPOTHETICAL_EXPLOIT_COST);
     }
 }
 
