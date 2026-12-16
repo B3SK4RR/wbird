@@ -57,6 +57,7 @@ export function createPalette({ root, getCommands, onRun }) {
         <li class="pal-item spot${i === active ? " active" : ""}" role="option" id="pal-opt-${i}"
           data-index="${i}" aria-selected="${i === active ? "true" : "false"}">
           <span class="pal-label">${highlight(command.label, indices)}</span>
+          ${command.keycaps?.length ? `<span class="pal-keys" aria-label="shortcut">${command.keycaps.map((k) => `<kbd class="keycap">${esc(k)}</kbd>`).join("")}</span>` : ""}
           ${command.hint ? `<span class="pal-hint">${esc(command.hint)}</span>` : ""}
           <span class="pal-group">${esc(command.group)}</span>
         </li>`)

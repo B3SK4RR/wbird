@@ -3,7 +3,11 @@
 
 import { invoke, setWindowTitle, hasRuntime, windowControl, isWindowMaximized, onWindowResized } from "./api.js";
 import { esc, shortPath, plural, clock, num, pad2, duration } from "./util.js";
-import { skeletonFor } from "./views/skeleton.js";
+import { skeletonFor, detailSkeleton } from "./views/skeleton.js";
+import { keyGroups, keycapsHtml, isTyping } from "./keys.js";
+import { wireKeyHints } from "./keyhint.js";
+import { createPeek } from "./peek.js";
+import { techniqueSteps } from "./views/actionbar.js";
 import * as candidatesView from "./views/candidates.js";
 import * as chainView from "./views/chain.js";
 import * as factsView from "./views/facts.js";
@@ -57,6 +61,7 @@ export const state = {
 
 const $ = (sel) => document.querySelector(sel);
 const viewEl = () => $("#view");
+const isMac = () => state.env.os === "macos";
 
 // ---------- toasts ----------
 
@@ -730,6 +735,15 @@ const actions = {
     return disarm();
   },
 
+  // The floating action bar: the same functions as the step buttons, for the selected candidate.
+  barBuild(el) {
+    return buildStep(Number(el.dataset.step));
+  },
+
+  barArm(el) {
+    return armStep(Number(el.dataset.step));
+  },
+
   fireDismiss() {
     state.fire = null;
     renderAll();
@@ -948,12 +962,15 @@ const TAB_SHORTCUT_LABEL = TABS.map((_, i) => `ctrl+${i + 1}`);
  */
 function paletteCommands() {
   const cmds = [];
-  const add = (id, group, label, run, { hint = "", keywords = "" } = {}) => cmds.push({ id, group, label, run, hint, keywords });
+  // A command may name the shortcut that runs it (`keys`), shown as keycaps. Only a command that does
+  // exactly what the key does is given one, so the palette never advertises a key that acts differently.
+  const add = (id, group, label, run, { hint = "", keywords = "", keys = "" } = {}) =>
+    cmds.push({ id, group, label, run, hint, keywords, keycaps: keys ? keyGroups(keys, isMac()).flat() : [] });
   const b = state.boot;
   const session = b?.session ?? null;
   const detail = state.details.get(state.selected) ?? null;
 
-  TABS.forEach((t, i) => add(`tab-${t}`, "View", `Go to ${TAB_LABEL[t]}`, () => setTab(t), { hint: TAB_SHORTCUT_LABEL[i], keywords: "tab view" }));
+  TABS.forEach((t, i) => add(`tab-${t}`, "View", `Go to ${TAB_LABEL[t]}`, () => setTab(t), { keys: TAB_SHORTCUT_LABEL[i], keywords: "tab view" }));
   add("about", "App", "About wbird", () => actions.aboutOpen(), { keywords: "version" });
   add("win-min", "Window", "Minimize window", () => actions.winMinimize());
   add("win-max", "Window", "Maximize or restore window", () => actions.winMaximize());
@@ -988,6 +1005,7 @@ function paletteCommands() {
         add(`build-${step.index}`, "Technique", `Build command line: step ${n} ${step.ability}`, () => buildStep(step.index), {
           hint: "nothing executed",
           keywords: "dispatch",
+          keys: techniqueSteps(detail)[0]?.index === step.index ? "b" : "",
         });
         const f = state.fire;
         const armedHere = f && f.candidate === state.selected && f.step === step.index && f.phase === "armed";
@@ -1006,7 +1024,7 @@ function paletteCommands() {
     add("disarm-fire", "Fire", "Disarm fire", () => actions.fireCancel(), { keywords: "cancel" });
   }
   if (state.fire?.phase === "done" && state.fire.ok) {
-    add("chain-fire", "Fire", `Chain further from step ${state.fire.step + 1}`, () => actions.chainFurther(), { keywords: "continue next" });
+    add("chain-fire", "Fire", `Chain further from step ${state.fire.step + 1}`, () => actions.chainFurther(), { keywords: "continue next", keys: "c" });
   }
 
   if (b?.engagements?.length) {
@@ -1052,6 +1070,58 @@ function setTab(name) {
   }
   requestAnimationFrame(() => document.querySelector(`.tab[data-tab="${name}"]`)?.focus({ preventScroll: true }));
 }
+
+// ---------- quick look: Space peeks at the focused candidate or fact row ----------
+
+// The overlay shows the same detail rendering as the detail pane, read-only, so the list underneath keeps
+// its scroll position and its selection. Nothing is re-rendered behind it.
+const peek = createPeek();
+let peekRequest = 0;
+
+function closePeek() {
+  peek.close();
+  $("#peek").hidden = true;
+  $("#peekCard").innerHTML = "";
+}
+
+function peekFooter() {
+  return `<div class="peek-foot"><span>${keycapsHtml("space", isMac())} or ${keycapsHtml("esc", isMac())} closes</span></div>`;
+}
+
+/** A fact row, as the same fields its table shows: each column heading with that row's cell. */
+function rowPeekHtml(tr) {
+  const heads = [...tr.closest("table").querySelectorAll("thead th")].map((th) => th.textContent);
+  const cells = [...tr.querySelectorAll("td")].map((td) => td.textContent);
+  const fields = heads.map((h, i) => `<dt>${esc(h)}</dt><dd>${esc(cells[i] ?? "")}</dd>`).join("");
+  return `<div class="panel-head"><span class="panel-title">Fact</span></div><dl class="peek-fields">${fields}</dl>`;
+}
+
+/** The candidate's full explanation, rendered by the detail pane's own code in read-only mode. */
+function candidatePeekHtml(index) {
+  return candidatesView.detailHtml({ ...ctx(), readOnly: true, state: { ...state, selected: index } });
+}
+
+/** Opens the peek on a target, or closes it when one is already open (Space toggles). */
+async function openPeek(target, rowHtml = "") {
+  if (!peek.press(target)) return closePeek();
+  const layer = $("#peek");
+  const card = $("#peekCard");
+  layer.hidden = false;
+  if (target.kind === "row") {
+    card.innerHTML = rowHtml + peekFooter();
+    return;
+  }
+  const request = ++peekRequest;
+  card.innerHTML = detailSkeleton() + peekFooter();
+  await ensureDetail(target.index);
+  // Only the newest request paints, and only while the peek is still open on that candidate.
+  if (request !== peekRequest || !peek.isOpen()) return;
+  card.innerHTML = candidatePeekHtml(target.index) + peekFooter();
+}
+
+$("#peek").addEventListener("mousedown", (event) => {
+  if (event.target === $("#peek")) closePeek();
+});
 
 // ---------- event wiring ----------
 
@@ -1123,6 +1193,41 @@ document.addEventListener("keydown", async (event) => {
   // While the palette is open it owns the keyboard; its own input handles every key.
   if (palette.isOpen()) return;
   const target = event.target;
+
+  // While a peek is open it owns the keyboard: Escape or Space closes it, and nothing underneath moves.
+  if (peek.isOpen()) {
+    if (event.key === "Escape" || event.key === " ") {
+      event.preventDefault();
+      closePeek();
+    }
+    return;
+  }
+  const plain = !event.metaKey && !event.ctrlKey && !event.altKey;
+  if (event.key === " " && plain && !event.repeat && !isTyping(target)) {
+    const row = target.closest?.(".cand-row");
+    if (row) {
+      event.preventDefault();
+      await openPeek({ kind: "candidate", index: Number(row.dataset.index) });
+      return;
+    }
+    const fact = target.closest?.("tr[data-peek]");
+    if (fact) {
+      event.preventDefault();
+      await openPeek({ kind: "row" }, rowPeekHtml(fact));
+      return;
+    }
+  }
+  // b and c press the action bar's button of the same letter, so the key and the click are one path.
+  // Arming has no letter: it is a click or a palette command.
+  const letter = event.key.toLowerCase();
+  if (plain && /^[bc]$/.test(letter) && !isTyping(target)) {
+    const button = document.querySelector(`.action-bar [data-shortcut="${letter}"]`);
+    if (button) {
+      event.preventDefault();
+      button.click();
+      return;
+    }
+  }
   if (event.key === "Enter" && target.dataset?.enter === "save-field") {
     event.preventDefault();
     target.closest(".editor-row")?.querySelector('[data-action="save-field"]')?.click();
@@ -1163,6 +1268,14 @@ document.addEventListener("keydown", async (event) => {
 $("#engagementChip").addEventListener("click", () => setTab("engagements"));
 wirePressFeedback();
 wireSpotlight();
+wireKeyHints({ isMac });
+
+// Space on a row must not also click it: the peek opened on keydown, so the matching keyup is swallowed.
+document.addEventListener("keyup", (event) => {
+  if (event.key === " " && (event.target.closest?.(".cand-row") || event.target.closest?.("tr[data-peek]"))) {
+    event.preventDefault();
+  }
+});
 $("#aboutBtn").addEventListener("click", () => $("#aboutDialog").showModal());
 $("#aboutClose").addEventListener("click", () => $("#aboutDialog").close());
 

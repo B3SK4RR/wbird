@@ -335,7 +335,8 @@ button, input, select { font: inherit; color: inherit; }
 .meter > i { display: block; height: 100%; border-radius: 3px; background: linear-gradient(90deg, rgba(57, 230, 194, 0.55), var(--accent)); width: 0; transition: width 420ms var(--ease); }
 .meter.warn > i { background: linear-gradient(90deg, rgba(242, 184, 75, 0.5), var(--warn)); }
 
-.detail-panel { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.detail-panel { display: flex; flex-direction: column; min-height: 0; overflow: hidden; position: relative; }
+.detail-panel.has-bar .detail-scroll { padding-bottom: 72px; }
 .detail-scroll { overflow: auto; min-height: 0; padding: 18px; display: flex; flex-direction: column; gap: 14px; scrollbar-width: thin; scrollbar-color: var(--bg-4) transparent; }
 .detail-enter { animation: rise 300ms var(--ease) both; }
 
@@ -550,13 +551,13 @@ td.dim { color: var(--text-2); }
 }
 .palette-input::placeholder { color: var(--text-3); }
 .palette-input:focus { outline: none; }
-.palette-kbd, .palette-foot kbd {
+.keycap, .palette-kbd, .palette-foot kbd {
   font-family: var(--font-mono); font-size: 10.5px; line-height: 1; padding: 3px 6px; border-radius: 5px;
   color: var(--text-2); background: var(--bg-0); border: 1px solid var(--line-strong); box-shadow: 0 1px 0 rgba(0, 0, 0, 0.5);
 }
 .palette-list { list-style: none; margin: 0; padding: 6px; overflow: auto; min-height: 0; scrollbar-width: thin; scrollbar-color: var(--bg-4) transparent; }
 .pal-item {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 12px;
   padding: 8px 11px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; color: var(--text);
   font-size: 13px;
 }
@@ -564,6 +565,7 @@ td.dim { color: var(--text-2); }
 .pal-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pal-label mark { background: none; color: var(--accent-strong); font-weight: 600; }
 .pal-hint { font-family: var(--font-mono); font-size: 11px; color: var(--text-3); white-space: nowrap; }
+.pal-keys { display: inline-flex; align-items: center; gap: 4px; }
 .pal-group {
   font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-3);
   min-width: 78px; text-align: right; white-space: nowrap;
@@ -645,6 +647,72 @@ dialog.about[open] { animation: rise 260ms var(--ease) both; }
 .fire.result.ok { border-color: var(--accent-line); background: linear-gradient(180deg, rgba(57, 230, 194, 0.06), var(--bg-1) 60%); }
 .fire.result.err { border-color: rgba(255, 107, 122, 0.45); }
 .fire.refused, .fire[data-fire-state="refused"] { border-color: rgba(255, 107, 122, 0.35); }
+
+/* ---------- Power use: action bar, keycaps, key hints, quick look ---------- */
+
+/* Keycaps: a shortcut shown as keys. The same style is used in the palette, the action bar and the hints. */
+.keycap {
+  font-family: var(--font-mono); font-size: 10.5px; line-height: 1; padding: 3px 6px; border-radius: 5px; white-space: nowrap;
+  color: var(--text-2); background: var(--bg-0); border: 1px solid var(--line-strong); box-shadow: 0 1px 0 rgba(0, 0, 0, 0.5);
+}
+.keycap-then { font-family: var(--font-mono); font-size: 10px; color: var(--text-3); padding: 0 2px; }
+
+/* The floating action bar: a pill at the foot of the selected candidate's panel. The full-width wrapper
+   centers it with flex, not a transform: the entrance animation owns the pill's transform. */
+.action-bar-wrap {
+  position: absolute; left: 12px; right: 12px; bottom: 14px; z-index: 3; pointer-events: none;
+  display: flex; justify-content: center;
+}
+.action-bar {
+  pointer-events: auto; display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px; padding: 4px; max-width: 100%;
+  border-radius: 999px; background: rgba(12, 17, 23, 0.96); border: 1px solid var(--line-strong); border-top-color: var(--hairline);
+  box-shadow: var(--inset-hi), var(--rim), 0 16px 34px -14px rgba(0, 0, 0, 0.9);
+  animation: rise 220ms var(--ease) both;
+}
+.ab-btn {
+  appearance: none; cursor: pointer; display: inline-flex; align-items: center; gap: 9px; white-space: nowrap;
+  padding: 6px 8px 6px 12px; border-radius: 999px; border: 0; background: transparent;
+  color: var(--text-2); font-size: 12.5px; font-weight: 500; transition: background-color 140ms var(--ease), color 140ms var(--ease);
+}
+.ab-btn:hover { background: rgba(255, 255, 255, 0.06); color: var(--text); }
+.ab-btn.primary { color: var(--accent-strong); }
+.ab-btn.danger { color: var(--danger); }
+.ab-btn.danger:hover { background: var(--danger-soft); }
+.ab-keys { display: inline-flex; align-items: center; gap: 3px; }
+
+/* Key hints: the small tag that appears above a control after the pointer rests on it. */
+.keyhint {
+  position: fixed; z-index: 60; pointer-events: none; display: inline-flex; align-items: center; gap: 4px;
+  padding: 5px 7px; border-radius: 8px; background: var(--bg-3); border: 1px solid var(--line-strong); border-top-color: var(--hairline);
+  box-shadow: var(--rim), 0 10px 24px -10px rgba(0, 0, 0, 0.9); animation: fade-in 120ms var(--ease) both;
+}
+.keyhint[hidden] { display: none; }
+
+/* Quick look: a frameless overlay over the view. Dims the view, keeps the list where it is. */
+.peek-layer {
+  position: fixed; inset: 0; z-index: 45; display: flex; align-items: center; justify-content: center;
+  padding: 6vh 6vw; background: rgba(3, 5, 8, 0.42);
+}
+.peek-layer[hidden] { display: none; }
+.peek-card {
+  width: min(900px, 100%); max-height: 100%; display: flex; flex-direction: column; overflow: hidden;
+  background: linear-gradient(180deg, var(--bg-2), var(--bg-1)); border: 1px solid var(--line-strong); border-top-color: var(--hairline);
+  border-radius: 13px; box-shadow: var(--inset-hi), var(--rim), 0 40px 90px -24px rgba(0, 0, 0, 0.95);
+  animation: peek-in 110ms var(--ease) both;
+}
+.peek-card .detail-scroll { overflow: auto; min-height: 0; }
+.peek-foot { padding: 9px 14px; border-top: 1px solid var(--line); font-family: var(--font-mono); font-size: 10.5px; color: var(--text-3); display: flex; align-items: center; gap: 6px; background: var(--bg-0); }
+.peek-fields {
+  margin: 0; padding: 18px; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 9px 20px;
+  font-family: var(--font-mono); font-size: 12px; overflow: auto;
+}
+.peek-fields dt { font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-3); padding-top: 2px; }
+.peek-fields dd { margin: 0; color: var(--text); word-break: break-all; }
+@keyframes peek-in { from { opacity: 0; transform: scale(0.985); } to { opacity: 1; transform: none; } }
+
+/* The chain's main panel holds the action bar too, so it needs the same anchor and room. */
+.chain-main { position: relative; }
+.chain-main.has-bar .timeline-scroll { padding-bottom: 76px; }
 
 /* Native backdrop (macOS vibrancy, Windows Mica or acrylic). Only the outer chrome is translucent, so the
    OS material shows through the top bar, the status bar and the telemetry footer. The content canvas

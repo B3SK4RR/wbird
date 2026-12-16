@@ -22,7 +22,7 @@ function table(headers, rows, emptyText) {
     <div class="table-scroll">
       <table>
         <thead><tr>${headers.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead>
-        <tbody>${shown.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody>
+        <tbody>${shown.map((r) => `<tr tabindex="0" data-peek="row">${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody>
       </table>
       ${more}
     </div>`;
