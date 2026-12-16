@@ -30,3 +30,11 @@ export function shortPath(path) {
 }
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** Elapsed milliseconds as H:MM:SS, for the session clock. */
+export function duration(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  return `${h}:${pad2(m)}:${pad2(total % 60)}`;
+}

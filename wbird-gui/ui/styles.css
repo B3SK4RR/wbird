@@ -455,6 +455,23 @@ td.dim { color: var(--text-2); }
 .state-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .state-row .input { flex: 1; min-width: 240px; }
 
+/* ---------- Telemetry footer ---------- */
+
+.telemetry {
+  flex: none; height: 44px; display: flex; align-items: center; gap: 18px; padding: 0 18px;
+  background: var(--bg-1); border-top: 1px solid var(--line); font-family: var(--font-mono); font-size: 11px; color: var(--text-3);
+  min-width: 0; overflow: hidden;
+}
+.tm-item { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.tm-item .eyebrow { font-size: 9.5px; }
+.tm-num { color: var(--text); font-variant-numeric: tabular-nums; }
+.tm-unit { color: var(--text-3); margin-left: -4px; }
+.tm-spacer { flex: 1; min-width: 8px; }
+#tmFire.live { color: var(--accent-strong); }
+#tmFire.live::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; background: var(--accent); box-shadow: 0 0 8px var(--accent); vertical-align: middle; }
+.tm-chart { width: 240px; height: 30px; flex: none; }
+.tm-chart .u-over, .tm-chart .u-under { display: none; }
+
 /* ---------- Skeleton placeholders ---------- */
 
 /* A loading view is drawn as the shapes of the view it will become (see views/skeleton.js), with a

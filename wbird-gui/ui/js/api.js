@@ -1,3 +1,5 @@
+import { telemetry } from "./telemetry.js";
+
 // Thin wrapper over Tauri's injected global (withGlobalTauri), so the UI needs no bundler and no
 // network. Every call goes to a command in wbird-gui/src/main.rs.
 
@@ -5,9 +7,14 @@ const T = window.__TAURI__;
 
 export const hasRuntime = Boolean(T && T.core && typeof T.core.invoke === "function");
 
+/**
+ * Calls a command and records how long the round trip took. The duration covers the whole call, from
+ * the request to the reply, so the footer's latency is what the window actually waited.
+ */
 export function invoke(command, args) {
   if (!hasRuntime) return Promise.reject("The Tauri runtime is not available in this window.");
-  return T.core.invoke(command, args);
+  const started = performance.now();
+  return T.core.invoke(command, args).finally(() => telemetry.record(command, performance.now() - started));
 }
 
 export async function setWindowTitle(title) {
