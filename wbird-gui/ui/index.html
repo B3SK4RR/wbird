@@ -24,11 +24,11 @@
 
       <nav class="tabs" role="tablist" aria-label="Views">
         <span class="tab-indicator" aria-hidden="true"></span>
-        <button class="tab" role="tab" data-tab="candidates" aria-selected="true" aria-controls="view">Candidates <span class="count" id="countCandidates">0</span></button>
-        <button class="tab" role="tab" data-tab="chain" aria-selected="false" aria-controls="view">Chain</button>
-        <button class="tab" role="tab" data-tab="facts" aria-selected="false" aria-controls="view">Facts</button>
-        <button class="tab" role="tab" data-tab="dispatch" aria-selected="false" aria-controls="view">Dispatch Log <span class="count" id="countDispatch">0</span></button>
-        <button class="tab" role="tab" data-tab="engagements" aria-selected="false" aria-controls="view">Engagements <span class="count" id="countEngagements">0</span></button>
+        <button class="tab" role="tab" data-tab="candidates" data-keys="ctrl+1" aria-selected="true" aria-controls="view">Candidates <span class="count" id="countCandidates">0</span></button>
+        <button class="tab" role="tab" data-tab="chain" data-keys="ctrl+2" aria-selected="false" aria-controls="view">Chain</button>
+        <button class="tab" role="tab" data-tab="facts" data-keys="ctrl+3" aria-selected="false" aria-controls="view">Facts</button>
+        <button class="tab" role="tab" data-tab="dispatch" data-keys="ctrl+4" aria-selected="false" aria-controls="view">Dispatch Log <span class="count" id="countDispatch">0</span></button>
+        <button class="tab" role="tab" data-tab="engagements" data-keys="ctrl+5" aria-selected="false" aria-controls="view">Engagements <span class="count" id="countEngagements">0</span></button>
       </nav>
 
       <div class="topbar-end">
@@ -95,7 +95,7 @@
         <dt>Fact store</dt><dd id="aboutStore">-</dd>
         <dt>Network</dt><dd>None. Everything is bundled and runs offline.</dd>
       </dl>
-      <div class="about-actions"><button class="btn" id="aboutClose" type="button">Close</button></div>
+      <div class="about-actions"><button class="btn" id="aboutSound" type="button" aria-pressed="false">Sounds off</button><button class="btn" id="aboutClose" type="button">Close</button></div>
     </div>
   </dialog>
 
@@ -118,6 +118,14 @@
         <span>ctrl/cmd + k</span>
       </footer>
     </div>
+  </div>
+
+  <div class="dropzone" id="dropzone" hidden aria-hidden="true">
+    <svg class="dz-svg" focusable="false"><rect id="dzLine" class="dz-line" rx="14" ry="14"/></svg>
+    <p class="dz-text" id="dzText"></p>
+  </div>
+  <div class="peek-layer" id="peek" hidden>
+    <div class="peek-card" id="peekCard" role="dialog" aria-label="Quick look"></div>
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>

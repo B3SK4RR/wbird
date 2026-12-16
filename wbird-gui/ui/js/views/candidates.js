@@ -7,6 +7,7 @@ import { esc, num, pct, pad2, plural } from "../util.js";
 import { emptyPanel } from "./common.js";
 import { groupSteps, contextPhrase } from "../fold.js";
 import { detailSkeleton } from "./skeleton.js";
+import { actionBarHtml } from "./actionbar.js";
 
 const SORTS = [
   ["cost", "Cost"],
@@ -116,8 +117,8 @@ function row(c, i, maxCost, maxRisk, maxBlast, minCost, selected, key) {
   const risky = maxRisk > 0 && c.total_detection_risk / maxRisk >= 0.75;
   const headline = c.techniques.length ? c.techniques.join(" → ") : "(no techniques)";
   return `
-    <button class="cand-row" type="button" role="option" aria-selected="${selected ? "true" : "false"}"
-      data-action="select" data-index="${c.index}" data-key="${esc(key)}">
+    <button class="cand-row spot" type="button" role="option" aria-selected="${selected ? "true" : "false"}"
+      data-action="select" data-index="${c.index}" data-key="${esc(key)}" data-keys="space" data-peek="candidate">
       <span class="idx">
         <span class="pareto-mark"${c.pareto ? ' title="On the Pareto front"' : ' style="opacity:0" aria-hidden="true"'}>◆</span>
         #${pad2(c.index + 1)}
@@ -302,9 +303,9 @@ function techniqueCard(step, ordinal, i, ctx, detail, context) {
       <p class="rationale">${esc(step.rationale)}</p>
       <pre class="derivation">${esc(derivationText(step))}</pre>
 
-      ${fireBlock(step, detail, ctx)}
+      ${ctx.readOnly ? "" : fireBlock(step, detail, ctx)}
 
-      <div class="editor" aria-label="Edit technique ${ordinal}">
+      ${ctx.readOnly ? "" : `<div class="editor" aria-label="Edit technique ${ordinal}">
         <div class="editor-row">
           <span>ability</span>
           <input class="input" type="text" spellcheck="false" autocomplete="off" aria-label="ability for technique ${ordinal}"
@@ -317,7 +318,7 @@ function techniqueCard(step, ordinal, i, ctx, detail, context) {
           <span class="faint">Builds the command only. Nothing is executed.</span>
         </div>
         ${last ? `<pre class="outcome ${last.ok ? "ok" : "err"}">${esc(last.outcome)}</pre>` : ""}
-      </div>
+      </div>`}
     </article>`;
 }
 
@@ -340,6 +341,10 @@ function stepsHtml(detail, ctx) {
   return `${cards}${empty}${trailingBlock(trailing)}`;
 }
 
+/**
+ * The full explanation of the selected candidate. With `ctx.readOnly` set (the quick-look peek), the
+ * same rendering is produced without the controls that act on the candidate: no fire block, no editor.
+ */
 export function detailHtml(ctx) {
   const { session, state } = ctx;
   const detail = state.details.get(state.selected);
@@ -369,6 +374,12 @@ export function detailHtml(ctx) {
   return `${head}<div class="detail-scroll detail-enter">${stats}<div class="steps">${stepsHtml(detail, ctx)}</div></div>`;
 }
 
+/** The detail panel, with the floating action bar at its foot when there is a selected candidate. */
+function detailPanelHtml(ctx) {
+  const bar = actionBarHtml(ctx);
+  return `<div class="panel detail-panel${bar ? " has-bar" : ""}" id="detailPanel">${detailHtml(ctx)}${bar}</div>`;
+}
+
 export function render(ctx) {
   const { session, state } = ctx;
   const shown = session.candidates.length ? visibleCandidates(session, state) : [];
@@ -378,6 +389,6 @@ export function render(ctx) {
     ${assumedBanner(session)}
     <section class="master-detail">
       ${listPanel(ctx, shown)}
-      <div class="panel detail-panel" id="detailPanel">${detailHtml(ctx)}</div>
+      ${detailPanelHtml(ctx)}
     </section>`;
 }

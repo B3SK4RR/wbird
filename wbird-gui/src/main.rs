@@ -7,12 +7,14 @@ mod fire;
 mod model;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use audit::LogEntry;
-use fire::{ArmReply, Progress};
+use fire::{ArmReply, FireEvent, Progress};
 use model::{BootState, CandidateDetailDto, ChainBasis, LoadRequest, Loaded, QueryDto};
 use serde::Serialize;
+use tauri::ipc::Channel;
 use tauri::{Manager, State};
 use wbird::parse_args;
 
@@ -27,6 +29,8 @@ struct Shared {
     audit: PathBuf,
     /// Progress of the most recent fired command, so the UI can show its real pid and state.
     progress: Mutex<Option<Arc<Progress>>>,
+    /// Whether the OS backdrop was really applied at startup. Set once by `setup`.
+    native_backdrop: AtomicBool,
 }
 
 fn with_view<T>(shared: &Shared, f: impl FnOnce(&mut Loaded) -> Result<T, String>) -> Result<T, String> {
@@ -142,47 +146,50 @@ pub struct FireReply {
     pub note: String,
 }
 
+/// Ends a progress stream when it goes out of scope, so an early return cannot leave the stream running.
+struct StopStream(Arc<AtomicBool>);
+
+impl Drop for StopStream {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Second half of a fire: re-checks everything against the arm, writes the audit record, runs the
 /// argv in a blocking thread (so the window stays responsive), and records the result. It is async
-/// so the UI can wait on the real process without blocking the main thread.
+/// so the UI can wait on the real process without blocking the main thread. While the process runs,
+/// its progress is pushed to `on_event` (a channel), so the window never polls for it.
 #[tauri::command]
-async fn confirm_fire(shared: State<'_, Shared>, token: u64) -> Result<FireReply, String> {
+async fn confirm_fire(shared: State<'_, Shared>, token: u64, on_event: Channel<FireEvent>) -> Result<FireReply, String> {
     let plan = with_view(&shared, |v| fire::confirm(v, &shared.audit, token))?;
     let progress = Arc::new(Progress::default());
     *lock_recovering(&shared.progress) = Some(progress.clone());
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let _stop_on_exit = StopStream(stop.clone());
+    let streamer = {
+        let (progress, stop) = (progress.clone(), stop.clone());
+        std::thread::spawn(move || {
+            fire::stream_progress(&progress, &stop, fire::PROGRESS_INTERVAL, |event| {
+                // A closed window cannot receive progress, and the run itself still finishes and is recorded.
+                let _ = on_event.send(event);
+            })
+        })
+    };
 
     let argv = plan.argv.clone();
     let run_progress = progress.clone();
     let run = tauri::async_runtime::spawn_blocking(move || fire::run(&argv, &run_progress, fire::FIRE_TIMEOUT))
         .await
         .map_err(|e| format!("the runner stopped unexpectedly: {e}"))?;
+    stop.store(true, Ordering::SeqCst);
+    let _ = streamer.join();
 
     let fin = {
         let mut guard = lock_recovering(&shared.view);
         fire::finish(guard.as_mut(), &shared.audit, &plan, &run)?
     };
     Ok(FireReply { ok: fin.entry.ok, entry: fin.entry, recorded: fin.recorded, note: fin.note })
-}
-
-#[derive(Serialize)]
-pub struct FireStatus {
-    pub running: bool,
-    pub pid: Option<u32>,
-    pub elapsed_ms: u64,
-}
-
-/// Whether a fired command is running right now, with its real pid and how long it has run.
-#[tauri::command]
-fn fire_status(shared: State<'_, Shared>) -> FireStatus {
-    let progress = lock_recovering(&shared.progress).clone();
-    match progress {
-        Some(p) if p.running.load(std::sync::atomic::Ordering::SeqCst) => {
-            let pid = p.pid.load(std::sync::atomic::Ordering::SeqCst);
-            let started = p.started_ms.load(std::sync::atomic::Ordering::SeqCst);
-            FireStatus { running: true, pid: (pid != 0).then_some(pid), elapsed_ms: fire::now_ms().saturating_sub(started) }
-        }
-        _ => FireStatus { running: false, pid: None, elapsed_ms: 0 },
-    }
 }
 
 /// "Chain further": starts a new view FROM the destination of a step that just fired successfully.
@@ -201,7 +208,12 @@ fn run_query(shared: State<'_, Shared>, query: String) -> Result<QueryDto, Strin
 
 #[tauri::command]
 fn app_info(shared: State<'_, Shared>) -> model::AppInfo {
-    model::AppInfo { version: env!("CARGO_PKG_VERSION"), default_db: shared.defaults.db_path.clone() }
+    model::AppInfo {
+        version: env!("CARGO_PKG_VERSION"),
+        default_db: shared.defaults.db_path.clone(),
+        os: std::env::consts::OS,
+        backdrop: if shared.native_backdrop.load(Ordering::SeqCst) { "native" } else { "none" },
+    }
 }
 
 /// Where the audit log lives. `WBIRD_AUDIT_LOG` overrides it (tests use this to stay off real data).
@@ -231,26 +243,27 @@ fn default_request() -> Result<LoadRequest, String> {
     })
 }
 
-/// Asks the OS for a translucent backdrop behind the window's transparent edges. The app's own panels
-/// are opaque, so the backdrop only shows at the outer shell. Each platform's call is best-effort: a
-/// failure is ignored, because a window without the effect is still a fully working window.
+/// Asks the OS for a translucent backdrop behind the window's transparent edges, and reports whether one
+/// was really applied. The app's chrome (top bar, status bar, footer) is translucent only when this
+/// returns true, and the content canvas is always opaque (see styles.css). Each platform's call is
+/// best-effort: a failure is reported as `false`, and the window is still a fully working window.
 /// Linux has no backdrop API in `window-vibrancy` (every call returns `UnsupportedPlatform`), so it
-/// is not called there; the compositor decides what, if anything, shows behind the window.
-fn apply_native_backdrop(window: &tauri::WebviewWindow) {
+/// always reports `false`; the compositor decides what, if anything, shows behind the window.
+fn apply_native_backdrop(window: &tauri::WebviewWindow) -> bool {
     #[cfg(target_os = "windows")]
     {
         // Mica is the Windows 11 backdrop. Windows 10 has no Mica, so fall back to acrylic there.
-        if window_vibrancy::apply_mica(window, Some(true)).is_err() {
-            let _ = window_vibrancy::apply_acrylic(window, Some((12, 15, 20, 150)));
-        }
+        window_vibrancy::apply_mica(window, Some(true)).is_ok()
+            || window_vibrancy::apply_acrylic(window, Some((12, 15, 20, 150))).is_ok()
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = window_vibrancy::apply_vibrancy(window, window_vibrancy::NSVisualEffectMaterial::HudWindow, None, None);
+        window_vibrancy::apply_vibrancy(window, window_vibrancy::NSVisualEffectMaterial::HudWindow, None, None).is_ok()
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = window;
+        false
     }
 }
 
@@ -264,10 +277,17 @@ fn main() {
     };
 
     tauri::Builder::default()
-        .manage(Shared { view: Mutex::new(None), defaults, audit: audit_path(), progress: Mutex::new(None) })
+        .manage(Shared {
+            view: Mutex::new(None),
+            defaults,
+            audit: audit_path(),
+            progress: Mutex::new(None),
+            native_backdrop: AtomicBool::new(false),
+        })
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
-                apply_native_backdrop(&window);
+                let applied = apply_native_backdrop(&window);
+                app.state::<Shared>().native_backdrop.store(applied, Ordering::SeqCst);
             }
             Ok(())
         })
@@ -282,7 +302,6 @@ fn main() {
             arm_fire,
             cancel_fire,
             confirm_fire,
-            fire_status,
             chain_from_step,
             run_query,
             app_info

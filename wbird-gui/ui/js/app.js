@@ -1,9 +1,17 @@
 // wbird GUI: one state object, one delegated event handler, full re-render of the active view.
 // Every number and sentence on screen comes from the wbird library through a Tauri command.
 
-import { invoke, setWindowTitle, hasRuntime, windowControl, isWindowMaximized, onWindowResized } from "./api.js";
+import { wireDropzone } from "./dropzone.js";
+import { createSoundPlayer, readSoundPref, writeSoundPref } from "./sound.js";
+import { placeWindowControls } from "./titlebar.js";
+import { invoke, openChannel, setWindowTitle, hasRuntime, windowControl, isWindowMaximized, onWindowResized } from "./api.js";
+import { IDLE_FIRE, applyFireEvent, fireFooterText, fireElapsedText, createRunListener } from "./fire-events.js";
 import { esc, shortPath, plural, clock, num, pad2, duration } from "./util.js";
-import { skeletonFor } from "./views/skeleton.js";
+import { skeletonFor, detailSkeleton } from "./views/skeleton.js";
+import { keyGroups, keycapsHtml, isTyping } from "./keys.js";
+import { wireKeyHints } from "./keyhint.js";
+import { createPeek } from "./peek.js";
+import { techniqueSteps } from "./views/actionbar.js";
 import * as candidatesView from "./views/candidates.js";
 import * as chainView from "./views/chain.js";
 import * as factsView from "./views/facts.js";
@@ -16,6 +24,7 @@ import { PRESETS } from "./motion/spring.js";
 import { springElement, stopMotion } from "./motion/dom.js";
 import { captureRects, playFlip } from "./motion/flip.js";
 import { flourish, wirePressFeedback } from "./motion/feedback.js";
+import { wireSpotlight } from "./motion/spotlight.js";
 import { telemetry } from "./telemetry.js";
 
 const TABS = ["candidates", "chain", "facts", "dispatch", "engagements"];
@@ -50,12 +59,35 @@ export const state = {
   fatal: null,
   // The one step that is armed, running, or finished in this window. Null when none is.
   fire: null,
+  // What the backend reports about the OS and window: os ("macos", "windows", "linux") and backdrop.
+  env: { os: "unknown", backdrop: "none" },
 };
 
 const $ = (sel) => document.querySelector(sel);
 const viewEl = () => $("#view");
+const isMac = () => state.env.os === "macos";
 
 // ---------- toasts ----------
+
+// Tactile sounds are off until the user turns them on. The choice persists across launches.
+const sound = createSoundPlayer({ enabled: readSoundPref() });
+
+function paintSoundToggle() {
+  const label = sound.enabled ? "Sounds on" : "Sounds off";
+  const btn = document.getElementById("aboutSound");
+  if (btn) {
+    btn.textContent = label;
+    btn.setAttribute("aria-pressed", String(sound.enabled));
+  }
+}
+
+function toggleSound() {
+  sound.setEnabled(!sound.enabled);
+  writeSoundPref(sound.enabled);
+  paintSoundToggle();
+  toast(sound.enabled ? "Tactile sounds on" : "Tactile sounds off");
+  if (sound.enabled) sound.play("arm");
+}
 
 let toastTimer = 0;
 export function toast(message, kind = "ok") {
@@ -95,6 +127,22 @@ async function loadStore({ path, engagement = null, from = null, to = null }) {
   }
 }
 
+/**
+ * Reads what the OS and the window really are, so CSS can branch on it. `data-backdrop` is "native"
+ * only when the backend applied a backdrop; the page never assumes one.
+ */
+async function applyEnvironment() {
+  try {
+    const info = await invoke("app_info");
+    state.env = { os: info.os, backdrop: info.backdrop };
+    document.documentElement.dataset.os = info.os;
+    document.documentElement.dataset.backdrop = info.backdrop;
+    placeWindowControls(info.os);
+  } catch (_) {
+    // Without the environment the page keeps its opaque defaults, which is the safe fallback.
+  }
+}
+
 async function bootstrap() {
   if (!hasRuntime) {
     state.loading = false;
@@ -102,6 +150,15 @@ async function bootstrap() {
     renderAll();
     return;
   }
+  await applyEnvironment();
+  wireDropzone({
+    onStore: (path, skipped) => {
+      if (skipped > 0) toast(`Opened the store. ${skipped} other item${skipped === 1 ? "" : "s"} ignored.`);
+      state.selected = 0;
+      return loadStore({ path, engagement: null, from: null, to: null });
+    },
+    onRejected: () => toast("Drop a .db fact store to open it", "err"),
+  });
   try {
     const boot = await invoke("bootstrap");
     await applyBoot(boot);
@@ -172,21 +229,14 @@ async function select(index) {
 // ---------- live fire: arming, the running subprocess, and the result ----------
 
 let armTimer = 0;
-let firePoll = 0;
 
 function stopArmTimer() {
   clearInterval(armTimer);
   armTimer = 0;
 }
 
-function stopFirePoll() {
-  clearInterval(firePoll);
-  firePoll = 0;
-}
-
 function stopFireTimers() {
   stopArmTimer();
-  stopFirePoll();
 }
 
 /** Ticks the arm's expiry on screen. The backend enforces the same expiry at confirm time. */
@@ -207,26 +257,23 @@ function startArmTimer() {
   }, 1000);
 }
 
-/** Polls the backend while a command runs. The elapsed time and pid come from the real process. */
-function startFirePoll() {
-  stopFirePoll();
-  firePoll = setInterval(async () => {
-    const f = state.fire;
-    if (!f || f.phase !== "running") return stopFirePoll();
-    try {
-      const s = await invoke("fire_status");
-      const elapsed = s.running ? s.elapsed_ms : Date.now() - f.startedAt;
-      const timeEl = document.querySelector("[data-fire-elapsed]");
-      if (timeEl) timeEl.textContent = `${(elapsed / 1000).toFixed(1)}s`;
-      if (s.pid && f.pid !== s.pid) {
-        f.pid = s.pid;
-        const pidEl = document.querySelector("[data-fire-pid]");
-        if (pidEl) pidEl.textContent = `pid ${s.pid}`;
-      }
-    } catch (_) {
-      // A missed poll changes nothing: the confirm call itself reports the outcome.
-    }
-  }, 250);
+// What the footer and the fire panel show about the running command. Set only by the channel the
+// backend pushes into while a confirmed command runs, so nothing here asks the backend for it.
+let fireStatus = IDLE_FIRE;
+
+/** Shows the running command's progress from one pushed message, in the footer and on the fire panel. */
+function onFireMessage(message) {
+  fireStatus = applyFireEvent(fireStatus, message);
+  paintFire(fireStatus);
+  const f = state.fire;
+  if (!f || f.phase !== "running") return;
+  const timeEl = document.querySelector("[data-fire-elapsed]");
+  if (timeEl) timeEl.textContent = fireElapsedText(fireStatus.elapsedMs);
+  if (fireStatus.pid && f.pid !== fireStatus.pid) {
+    f.pid = fireStatus.pid;
+    const pidEl = document.querySelector("[data-fire-pid]");
+    if (pidEl) pidEl.textContent = `pid ${fireStatus.pid}`;
+  }
 }
 
 async function disarm() {
@@ -711,6 +758,15 @@ const actions = {
     return disarm();
   },
 
+  // The floating action bar: the same functions as the step buttons, for the selected candidate.
+  barBuild(el) {
+    return buildStep(Number(el.dataset.step));
+  },
+
+  barArm(el) {
+    return armStep(Number(el.dataset.step));
+  },
+
   fireDismiss() {
     state.fire = null;
     renderAll();
@@ -729,11 +785,17 @@ const actions = {
     f.phase = "running";
     f.startedAt = Date.now();
     f.pid = null;
+    // Messages from this run count only until its command returns (see createRunListener).
+    const run = createRunListener(onFireMessage);
+    const channel = openChannel((message) => run.handle(message));
+    fireStatus = { running: true, pid: null, elapsedMs: 0 };
     renderAll();
-    startFirePoll();
+    paintFire(fireStatus);
     try {
-      const reply = await invoke("confirm_fire", { token: f.token });
-      stopFirePoll();
+      const reply = await invoke("confirm_fire", { token: f.token, onEvent: channel });
+      run.close();
+      fireStatus = IDLE_FIRE;
+      paintFire(fireStatus);
       f.phase = "done";
       f.ok = reply.ok;
       f.result = reply.entry;
@@ -741,9 +803,12 @@ const actions = {
       f.note = reply.note;
       state.log = await loadLog();
       const extra = reply.recorded.length ? ` ${reply.recorded.length} new fact(s) recorded in the store.` : "";
+      sound.play(reply.ok ? "success" : "refuse");
       toast(reply.ok ? `Fired. The command exited 0.${extra}` : `Fired, but it did not succeed: ${reply.entry.outcome}`, reply.ok ? "ok" : "err");
     } catch (err) {
-      stopFirePoll();
+      run.close();
+      fireStatus = IDLE_FIRE;
+      paintFire(fireStatus);
       f.phase = "refused";
       f.reason = String(err);
       state.log = await loadLog();
@@ -820,6 +885,10 @@ const actions = {
     const input = $("#queryInput");
     if (input) input.value = el.dataset.query;
     await actions.runQuery();
+  },
+
+  toggleSound() {
+    return toggleSound();
   },
 
   aboutOpen() {
@@ -904,9 +973,11 @@ async function armStep(step) {
     if (reply.armed) {
       state.fire = { candidate, step, phase: "armed", token: reply.token, expiresAt: reply.expires_at_ms, command: reply.gate.command ?? "", hosts: reply.gate.hosts };
       startArmTimer();
+      sound.play("arm");
       toast("Armed. Confirm fire to run this exact command.");
     } else {
       state.fire = { candidate, step, phase: "refused", reason: reply.gate.reason, command: reply.gate.command ?? "" };
+      sound.play("refuse");
       toast(reply.gate.reason, "err");
     }
     state.log = await loadLog();
@@ -929,13 +1000,17 @@ const TAB_SHORTCUT_LABEL = TABS.map((_, i) => `ctrl+${i + 1}`);
  */
 function paletteCommands() {
   const cmds = [];
-  const add = (id, group, label, run, { hint = "", keywords = "" } = {}) => cmds.push({ id, group, label, run, hint, keywords });
+  // A command may name the shortcut that runs it (`keys`), shown as keycaps. Only a command that does
+  // exactly what the key does is given one, so the palette never advertises a key that acts differently.
+  const add = (id, group, label, run, { hint = "", keywords = "", keys = "" } = {}) =>
+    cmds.push({ id, group, label, run, hint, keywords, keycaps: keys ? keyGroups(keys, isMac()).flat() : [] });
   const b = state.boot;
   const session = b?.session ?? null;
   const detail = state.details.get(state.selected) ?? null;
 
-  TABS.forEach((t, i) => add(`tab-${t}`, "View", `Go to ${TAB_LABEL[t]}`, () => setTab(t), { hint: TAB_SHORTCUT_LABEL[i], keywords: "tab view" }));
+  TABS.forEach((t, i) => add(`tab-${t}`, "View", `Go to ${TAB_LABEL[t]}`, () => setTab(t), { keys: TAB_SHORTCUT_LABEL[i], keywords: "tab view" }));
   add("about", "App", "About wbird", () => actions.aboutOpen(), { keywords: "version" });
+  add("sounds", "App", sound.enabled ? "Turn tactile sounds off" : "Turn tactile sounds on", () => actions.toggleSound(), { keywords: "audio sound tone click" });
   add("win-min", "Window", "Minimize window", () => actions.winMinimize());
   add("win-max", "Window", "Maximize or restore window", () => actions.winMaximize());
 
@@ -969,6 +1044,7 @@ function paletteCommands() {
         add(`build-${step.index}`, "Technique", `Build command line: step ${n} ${step.ability}`, () => buildStep(step.index), {
           hint: "nothing executed",
           keywords: "dispatch",
+          keys: techniqueSteps(detail)[0]?.index === step.index ? "b" : "",
         });
         const f = state.fire;
         const armedHere = f && f.candidate === state.selected && f.step === step.index && f.phase === "armed";
@@ -987,7 +1063,7 @@ function paletteCommands() {
     add("disarm-fire", "Fire", "Disarm fire", () => actions.fireCancel(), { keywords: "cancel" });
   }
   if (state.fire?.phase === "done" && state.fire.ok) {
-    add("chain-fire", "Fire", `Chain further from step ${state.fire.step + 1}`, () => actions.chainFurther(), { keywords: "continue next" });
+    add("chain-fire", "Fire", `Chain further from step ${state.fire.step + 1}`, () => actions.chainFurther(), { keywords: "continue next", keys: "c" });
   }
 
   if (b?.engagements?.length) {
@@ -1033,6 +1109,58 @@ function setTab(name) {
   }
   requestAnimationFrame(() => document.querySelector(`.tab[data-tab="${name}"]`)?.focus({ preventScroll: true }));
 }
+
+// ---------- quick look: Space peeks at the focused candidate or fact row ----------
+
+// The overlay shows the same detail rendering as the detail pane, read-only, so the list underneath keeps
+// its scroll position and its selection. Nothing is re-rendered behind it.
+const peek = createPeek();
+let peekRequest = 0;
+
+function closePeek() {
+  peek.close();
+  $("#peek").hidden = true;
+  $("#peekCard").innerHTML = "";
+}
+
+function peekFooter() {
+  return `<div class="peek-foot"><span>${keycapsHtml("space", isMac())} or ${keycapsHtml("esc", isMac())} closes</span></div>`;
+}
+
+/** A fact row, as the same fields its table shows: each column heading with that row's cell. */
+function rowPeekHtml(tr) {
+  const heads = [...tr.closest("table").querySelectorAll("thead th")].map((th) => th.textContent);
+  const cells = [...tr.querySelectorAll("td")].map((td) => td.textContent);
+  const fields = heads.map((h, i) => `<dt>${esc(h)}</dt><dd>${esc(cells[i] ?? "")}</dd>`).join("");
+  return `<div class="panel-head"><span class="panel-title">Fact</span></div><dl class="peek-fields">${fields}</dl>`;
+}
+
+/** The candidate's full explanation, rendered by the detail pane's own code in read-only mode. */
+function candidatePeekHtml(index) {
+  return candidatesView.detailHtml({ ...ctx(), readOnly: true, state: { ...state, selected: index } });
+}
+
+/** Opens the peek on a target, or closes it when one is already open (Space toggles). */
+async function openPeek(target, rowHtml = "") {
+  if (!peek.press(target)) return closePeek();
+  const layer = $("#peek");
+  const card = $("#peekCard");
+  layer.hidden = false;
+  if (target.kind === "row") {
+    card.innerHTML = rowHtml + peekFooter();
+    return;
+  }
+  const request = ++peekRequest;
+  card.innerHTML = detailSkeleton() + peekFooter();
+  await ensureDetail(target.index);
+  // Only the newest request paints, and only while the peek is still open on that candidate.
+  if (request !== peekRequest || !peek.isOpen()) return;
+  card.innerHTML = candidatePeekHtml(target.index) + peekFooter();
+}
+
+$("#peek").addEventListener("mousedown", (event) => {
+  if (event.target === $("#peek")) closePeek();
+});
 
 // ---------- event wiring ----------
 
@@ -1104,6 +1232,41 @@ document.addEventListener("keydown", async (event) => {
   // While the palette is open it owns the keyboard; its own input handles every key.
   if (palette.isOpen()) return;
   const target = event.target;
+
+  // While a peek is open it owns the keyboard: Escape or Space closes it, and nothing underneath moves.
+  if (peek.isOpen()) {
+    if (event.key === "Escape" || event.key === " ") {
+      event.preventDefault();
+      closePeek();
+    }
+    return;
+  }
+  const plain = !event.metaKey && !event.ctrlKey && !event.altKey;
+  if (event.key === " " && plain && !event.repeat && !isTyping(target)) {
+    const row = target.closest?.(".cand-row");
+    if (row) {
+      event.preventDefault();
+      await openPeek({ kind: "candidate", index: Number(row.dataset.index) });
+      return;
+    }
+    const fact = target.closest?.("tr[data-peek]");
+    if (fact) {
+      event.preventDefault();
+      await openPeek({ kind: "row" }, rowPeekHtml(fact));
+      return;
+    }
+  }
+  // b and c press the action bar's button of the same letter, so the key and the click are one path.
+  // Arming has no letter: it is a click or a palette command.
+  const letter = event.key.toLowerCase();
+  if (plain && /^[bc]$/.test(letter) && !isTyping(target)) {
+    const button = document.querySelector(`.action-bar [data-shortcut="${letter}"]`);
+    if (button) {
+      event.preventDefault();
+      button.click();
+      return;
+    }
+  }
   if (event.key === "Enter" && target.dataset?.enter === "save-field") {
     event.preventDefault();
     target.closest(".editor-row")?.querySelector('[data-action="save-field"]')?.click();
@@ -1143,8 +1306,19 @@ document.addEventListener("keydown", async (event) => {
 
 $("#engagementChip").addEventListener("click", () => setTab("engagements"));
 wirePressFeedback();
+wireSpotlight();
+wireKeyHints({ isMac });
+
+// Space on a row must not also click it: the peek opened on keydown, so the matching keyup is swallowed.
+document.addEventListener("keyup", (event) => {
+  if (event.key === " " && (event.target.closest?.(".cand-row") || event.target.closest?.("tr[data-peek]"))) {
+    event.preventDefault();
+  }
+});
 $("#aboutBtn").addEventListener("click", () => $("#aboutDialog").showModal());
 $("#aboutClose").addEventListener("click", () => $("#aboutDialog").close());
+document.getElementById("aboutSound").addEventListener("click", () => toggleSound());
+paintSoundToggle();
 
 // The About dialog closes on a click on its backdrop.
 $("#aboutDialog").addEventListener("click", (event) => {
@@ -1153,11 +1327,10 @@ $("#aboutDialog").addEventListener("click", (event) => {
 
 // ---------- telemetry footer ----------
 
-// Latency is every backend call's measured round trip (see api.js). A once-a-second heartbeat keeps the
-// chart moving while the window is idle: it is the existing fire_status command, which also reports
-// whether a fire is running. None of the numbers on the footer are generated.
+// Latency is every backend call's measured round trip (see api.js), and the footer repaints each time one
+// finishes. Whether a fire runs is pushed over a channel (see onFireMessage), so nothing is polled. None of
+// the numbers on the footer are generated.
 const telemetryView = { chart: null, started: performance.now() };
-const TELEMETRY_BEAT_MS = 1000;
 
 function mountLatencyChart() {
   const host = $("#tmChart");
@@ -1203,28 +1376,19 @@ function paintTelemetry() {
 function paintFire(status) {
   const el = $("#tmFire");
   el.classList.toggle("live", Boolean(status.running));
-  el.textContent = status.running
-    ? `running · ${status.pid ? `pid ${status.pid}` : "starting"} · ${(status.elapsed_ms / 1000).toFixed(1)}s`
-    : "idle";
-}
-
-async function heartbeat() {
-  try {
-    paintFire(await invoke("fire_status"));
-  } catch (_) {
-    // A missed beat changes nothing; the next one will try again.
-  }
-  paintTelemetry();
+  el.textContent = fireFooterText(status);
 }
 
 function startTelemetry() {
   $("#tmUptime").textContent = duration(0);
   mountLatencyChart();
   paintTelemetry();
+  // The footer repaints when a real backend call finishes, so its numbers are always measured.
+  telemetry.subscribe(paintTelemetry);
+  paintFire(IDLE_FIRE);
   setInterval(() => {
     $("#tmUptime").textContent = duration(performance.now() - telemetryView.started);
   }, 1000);
-  if (hasRuntime) setInterval(heartbeat, TELEMETRY_BEAT_MS);
 }
 
 startTelemetry();

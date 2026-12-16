@@ -13,6 +13,7 @@ export function percentile(values, p) {
 /** A rolling window of call timings. Once full, the oldest sample is dropped for each new one. */
 export function createTelemetry(capacity = 120) {
   const samples = [];
+  const listeners = new Set();
 
   return {
     /** Records one call: its command name, its duration in milliseconds, and when it finished. */
@@ -20,6 +21,13 @@ export function createTelemetry(capacity = 120) {
       if (!Number.isFinite(ms) || ms < 0) return;
       samples.push({ name, ms, at });
       if (samples.length > capacity) samples.splice(0, samples.length - capacity);
+      for (const listener of listeners) listener();
+    },
+
+    /** Calls `listener` after every recorded sample, so the footer repaints when a real call finishes. */
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
     },
 
     /** Summary of the window: the last call, the median and 95th percentile, and the series for the chart. */
