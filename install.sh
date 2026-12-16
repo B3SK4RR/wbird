@@ -203,6 +203,7 @@ ensure_gui_build_deps() {
 }
 
 RUSTUP_JUST_BOOTSTRAPPED=0
+GUI_INSTALLED_THIS_RUN=0
 
 ensure_rust() {
   if rust_is_new_enough; then
@@ -278,6 +279,7 @@ if cargo build --release -p wbird-gui >"$gui_log" 2>&1; then
   printf '  %s✓%s building wbird-gui (release)\n' "$C_GREEN" "$C_RESET"
   # shellcheck disable=SC2086
   run_step "installing to /usr/local/bin/wbird-gui" $SUDO install -m 0755 target/release/wbird-gui /usr/local/bin/wbird-gui
+  GUI_INSTALLED_THIS_RUN=1
 else
   printf '  %s·%s wbird-gui did not build on this box (likely missing webview libs) - only the plain wbird TUI is installed\n' "$C_DIM" "$C_RESET"
   echo "${C_DIM}--- wbird-gui build output (last 20 lines) ---${C_RESET}"
@@ -286,8 +288,10 @@ fi
 rm -f "$gui_log"
 ensure_on_path /usr/local/bin
 echo "installed: $(command -v wbird || echo /usr/local/bin/wbird)"
-if [ -x /usr/local/bin/wbird-gui ]; then
+if [ "$GUI_INSTALLED_THIS_RUN" = "1" ]; then
   echo "installed: $(command -v wbird-gui || echo /usr/local/bin/wbird-gui)  (native GUI - needs a display to actually launch)"
+elif [ -x /usr/local/bin/wbird-gui ]; then
+  echo "note: an existing /usr/local/bin/wbird-gui from an earlier install is still there, untouched this run (native GUI - needs a display to actually launch)"
 fi
 
 if [ "$RUSTUP_JUST_BOOTSTRAPPED" = "1" ]; then
