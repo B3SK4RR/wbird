@@ -238,6 +238,9 @@ pub struct StepDto {
     pub risk_source: &'static str,
     pub risk_source_text: &'static str,
     pub editable_fields: Vec<String>,
+    /// Coarse backend category for future GUI grouping/filtering ("phishing", "vuln-scan", ...);
+    /// `null` for a generic-bucket edge that has no backend.
+    pub category: Option<&'static str>,
     pub blast_radius: f64,
     pub blast_label: &'static str,
     pub params: BTreeMap<String, String>,
@@ -584,6 +587,7 @@ pub fn candidate_detail_dto(view: &Loaded, index: usize) -> Result<CandidateDeta
                 risk_source,
                 risk_source_text: risk_text,
                 editable_fields: s.editable_fields.iter().map(|f| f.to_string()).collect(),
+                category: s.category,
                 blast_radius: s.blast_radius,
                 blast_label: blast_label(s.blast_radius),
                 params: s.params.0.clone(),
@@ -889,6 +893,42 @@ mod tests {
             assert!(!step.from_label.is_empty() && !step.to_label.is_empty());
         }
         assert!(candidate_detail_dto(&view, 10_000).is_err());
+    }
+
+    /// The planner's new candidates reach the frontend: a `searchsploit_lookup` step carries the
+    /// product/version Amban recorded as its real `query`, every backend step carries a `category`,
+    /// and the shared foothold label no longer claims phishing.
+    #[test]
+    fn new_cve_steps_and_categories_reach_the_serialized_payload() {
+        let db = Scratch::new("cve-payload");
+        two_engagement_store(&db.path());
+        // Engagement 1's default goal is its stored credential, which never passes through the
+        // foothold, so aim at the hypothetical access node that every target gets.
+        let goal = LoadRequest {
+            to: Some("hypothetical:access:10.10.11.5".to_string()),
+            ..req(&db.path(), Some(1))
+        };
+        let (_, view) = load(&goal);
+        let view = view.unwrap();
+        let mut seen_searchsploit = false;
+        for i in 0..view.app.candidates.len() {
+            let detail = candidate_detail_dto(&view, i).unwrap();
+            let json = serde_json::to_value(&detail).unwrap();
+            for (step, step_json) in detail.steps.iter().zip(json["steps"].as_array().unwrap()) {
+                assert!(!step.to_label.contains("via phishing"), "{}", step.to_label);
+                if step.ability == "searchsploit_lookup" {
+                    seen_searchsploit = true;
+                    assert_eq!(step.params.get("query").map(String::as_str), Some("OpenSSH 8.2"));
+                    assert_eq!(step_json["category"], "vuln-scan");
+                }
+                if step.backend_name.is_some() {
+                    assert!(step_json["category"].is_string(), "backend step lost its category: {step_json}");
+                } else {
+                    assert!(step_json["category"].is_null());
+                }
+            }
+        }
+        assert!(seen_searchsploit, "no searchsploit_lookup candidate was generated for the ssh service");
     }
 
     fn audit_scratch(name: &str) -> std::path::PathBuf {

@@ -7,6 +7,7 @@ pub struct Evilginx2;
 impl Ability for Evilginx2 {
     fn id(&self) -> &'static str { "evilginx2_launch" }
     fn name(&self) -> &'static str { "evilginx2" }
+    fn category(&self) -> &'static str { "phishing" }
 
     fn build_command(&self, params: &AbilityParams) -> Result<String, String> {
         let phishlets_dir = params.get("phishlets_dir").ok_or("missing required param: phishlets_dir")?;

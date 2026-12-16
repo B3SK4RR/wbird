@@ -19,7 +19,7 @@ fn stderr(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
-/// Engagement 1 is a bare target with two services (18 candidates). Engagement 2 shares the same
+/// Engagement 1 is a bare target with two services (27 candidates). Engagement 2 shares the same
 /// host string and has one open service only (fewer candidates). Engagement 2 is more recent.
 fn two_engagement_store(db: &ScratchDb) {
     let conn = create_contract_store(&db.path);
@@ -48,12 +48,12 @@ fn demo_on_a_scoped_store_reports_the_engagement_it_loaded() {
     let o = wbird(&["--demo", db.path_str()]);
     assert!(o.status.success(), "stderr: {}", stderr(&o));
     let out = stdout(&o);
-    // Default = most recently touched = engagement 2, which has one open service: 12 direct
-    // phishing-then-payload routes plus 3 routes through that service = 15. Engagement 1 would
-    // give 18, so 18 here would mean the wrong engagement's facts leaked in.
+    // Default = most recently touched = engagement 2, which has one open service (ssh): 12 direct
+    // phishing-then-payload routes plus 6 routes through that service (metasploit, searchsploit)
+    // = 18. Engagement 1 gives 27, so 27 here would mean the wrong engagement's facts leaked in.
     assert!(out.contains("(engagement 2)"), "{out}");
-    assert!(out.contains("15 candidate(s) from"), "{out}");
-    assert!(!out.contains("18 candidate(s)"), "default must not pull in engagement 1's facts: {out}");
+    assert!(out.contains("18 candidate(s) from"), "{out}");
+    assert!(!out.contains("27 candidate(s)"), "default must not pull in engagement 1's facts: {out}");
     assert!(out.contains("end-to-end pass: ok"), "{out}");
 }
 
@@ -65,7 +65,7 @@ fn engagement_flag_selects_the_older_engagement_explicitly() {
     assert!(o.status.success(), "stderr: {}", stderr(&o));
     let out = stdout(&o);
     assert!(out.contains("(engagement 1)"), "{out}");
-    assert!(out.contains("18 candidate(s) from"), "engagement 1 has 18 candidates: {out}");
+    assert!(out.contains("27 candidate(s) from"), "engagement 1 has 27 candidates: {out}");
     assert!(out.contains("end-to-end pass: ok"), "{out}");
 }
 
@@ -79,7 +79,7 @@ fn max_candidates_flag_caps_the_demo_output() {
 
     let all = wbird(&["--demo", db.path_str(), "--engagement", "1", "--max-candidates", "all"]);
     assert!(all.status.success(), "stderr: {}", stderr(&all));
-    assert!(stdout(&all).contains("18 candidate(s) from"), "{}", stdout(&all));
+    assert!(stdout(&all).contains("27 candidate(s) from"), "{}", stdout(&all));
 }
 
 #[test]

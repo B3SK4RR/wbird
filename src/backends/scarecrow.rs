@@ -5,6 +5,7 @@ pub struct ScareCrow;
 impl Ability for ScareCrow {
     fn id(&self) -> &'static str { "scarecrow_loader" }
     fn name(&self) -> &'static str { "ScareCrow" }
+    fn category(&self) -> &'static str { "payload-delivery" }
 
     fn build_command(&self, params: &AbilityParams) -> Result<String, String> {
         let input = params.get("input_shellcode").ok_or("missing required param: input_shellcode")?;

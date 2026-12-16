@@ -5,6 +5,7 @@ pub struct Phishery;
 impl Ability for Phishery {
     fn id(&self) -> &'static str { "phishery_inject" }
     fn name(&self) -> &'static str { "Phishery" }
+    fn category(&self) -> &'static str { "phishing" }
 
     fn build_command(&self, params: &AbilityParams) -> Result<String, String> {
         let input = params.get("input_docx").ok_or("missing required param: input_docx")?;

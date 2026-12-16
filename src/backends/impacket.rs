@@ -5,6 +5,7 @@ pub struct ImpacketSecretsdump;
 impl Ability for ImpacketSecretsdump {
     fn id(&self) -> &'static str { "impacket_secretsdump" }
     fn name(&self) -> &'static str { "Impacket secretsdump.py" }
+    fn category(&self) -> &'static str { "credential-access" }
 
     fn build_command(&self, params: &AbilityParams) -> Result<String, String> {
         let target = params.get("target").ok_or("missing required param: target")?;

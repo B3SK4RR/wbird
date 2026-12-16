@@ -29,15 +29,28 @@ pub struct EdgeData {
     pub cost: f64,
 }
 
+/// The fingerprint Amban recorded for one open service, keyed in `FactGraph` by the service node id.
+/// Kept beside the graph (not in the node label) so a step can be given real parameters without
+/// changing any label the operator already sees.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceFingerprint {
+    pub canon: String,
+    pub product: String,
+    pub version: String,
+}
+
 pub struct FactGraph {
     pub graph: DiGraph<NodeData, EdgeData>,
     pub index: HashMap<String, NodeIndex>,
+    /// Service node id (`service:<host>:<port>:<proto>`) -> its fingerprint.
+    pub service_fingerprints: HashMap<String, ServiceFingerprint>,
 }
 
 impl FactGraph {
     pub fn from_facts(facts: &FactSet) -> FactGraph {
         let mut graph: DiGraph<NodeData, EdgeData> = DiGraph::new();
         let mut index: HashMap<String, NodeIndex> = HashMap::new();
+        let mut service_fingerprints: HashMap<String, ServiceFingerprint> = HashMap::new();
 
         // target_id -> host
         let hosts: HashMap<i64, &str> = facts
@@ -76,6 +89,11 @@ impl FactGraph {
             let t_ix = index[&format!("target:{}", host)];
             let id = format!("service:{}:{}:{}", host, s.port, s.proto);
             let label = format!("{} {}/{}", s.canon, s.port, s.proto);
+            service_fingerprints.entry(id.clone()).or_insert_with(|| ServiceFingerprint {
+                canon: s.canon.clone(),
+                product: s.product.clone(),
+                version: s.version.clone(),
+            });
             let s_ix = add_node(&mut graph, &mut index, id, NodeKind::Service, label);
             graph.add_edge(
                 t_ix,
@@ -147,7 +165,7 @@ impl FactGraph {
 
         add_hypothetical_edges(&mut graph, &mut index, facts, &hosts);
 
-        FactGraph { graph, index }
+        FactGraph { graph, index, service_fingerprints }
     }
 
     pub fn node_index(&self, id: &str) -> Option<NodeIndex> {
@@ -161,6 +179,11 @@ impl FactGraph {
 const HYPOTHETICAL_PHISH_COST: f64 = 2.0;
 const HYPOTHETICAL_EXPLOIT_COST: f64 = 1.5;
 const HYPOTHETICAL_PAYLOAD_COST: f64 = 1.0;
+/// A passive, offline exploit-db lookup: it never touches the target, so it is the cheapest
+/// proposed step.
+const HYPOTHETICAL_LOOKUP_COST: f64 = 0.3;
+/// An active but non-exploiting scan: more than a local lookup, less than a live exploit attempt.
+const HYPOTHETICAL_SCAN_COST: f64 = 0.8;
 
 fn hyp_edge(graph: &mut DiGraph<NodeData, EdgeData>, from: NodeIndex, to: NodeIndex, ability: &str, cost: f64) {
     // detection_risk/reversibility aren't stored on the edge — planner::dfs looks them up live
@@ -194,7 +217,8 @@ fn add_hypothetical_edges(
     for t in &facts.targets {
         let t_ix = index[&format!("target:{}", t.host)];
         let foothold_id = format!("hypothetical:foothold:{}", t.host);
-        let foothold_ix = get_or_add(graph, index, foothold_id, format!("possible foothold on {} via phishing", t.host));
+        // Shared by phishing AND service exploitation (tier 2 below), so no technique family is named here.
+        let foothold_ix = get_or_add(graph, index, foothold_id, format!("possible foothold on {}", t.host));
         for ability in ["set_spearphish", "gophish_launch_campaign", "evilginx2_launch", "phishery_inject"] {
             hyp_edge(graph, t_ix, foothold_ix, ability, HYPOTHETICAL_PHISH_COST);
         }
@@ -215,6 +239,14 @@ fn add_hypothetical_edges(
         let Some(&s_ix) = index.get(&format!("service:{}:{}:{}", host, s.port, s.proto)) else { continue };
         let Some(&foothold_ix) = index.get(&format!("hypothetical:foothold:{host}")) else { continue };
         hyp_edge(graph, s_ix, foothold_ix, "metasploit_exploit", HYPOTHETICAL_EXPLOIT_COST);
+        // searchsploit is an offline exploit-db lookup - always a legitimate, cheap, quiet thing to
+        // try against any open service, product/version known or not.
+        hyp_edge(graph, s_ix, foothold_ix, "searchsploit_lookup", HYPOTHETICAL_LOOKUP_COST);
+
+        // nuclei is a CVE-template web scanner - only meaningful against a web-facing service.
+        if s.canon.to_lowercase().contains("http") {
+            hyp_edge(graph, s_ix, foothold_ix, "nuclei_scan", HYPOTHETICAL_SCAN_COST);
+        }
     }
 }
 

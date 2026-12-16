@@ -6,6 +6,7 @@ pub struct Gophish;
 impl Ability for Gophish {
     fn id(&self) -> &'static str { "gophish_launch_campaign" }
     fn name(&self) -> &'static str { "Gophish" }
+    fn category(&self) -> &'static str { "phishing" }
 
     fn build_command(&self, params: &AbilityParams) -> Result<String, String> {
         let host = params.get("gophish_host").ok_or("missing required param: gophish_host")?;
