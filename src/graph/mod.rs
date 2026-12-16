@@ -3,7 +3,10 @@ pub mod model;
 pub mod path;
 pub mod query;
 
-pub use facts::{FactSet, Target, Service, Credential, AccessLevel, load_from_sqlite};
+pub use facts::{
+    load_engagement_from_sqlite, list_engagements, load_from_sqlite, AccessLevel, Credential, EngagementInfo,
+    FactSet, Service, Target,
+};
 pub use model::{FactGraph, NodeKind};
 pub use path::shortest_path;
 pub use query::{run_query, QueryResult};

@@ -179,7 +179,7 @@ fn add_hypothetical_edges(
     facts: &FactSet,
     hosts: &HashMap<i64, &str>,
 ) {
-    let mut get_or_add = |graph: &mut DiGraph<NodeData, EdgeData>, index: &mut HashMap<String, NodeIndex>, id: String, label: String| -> NodeIndex {
+    let get_or_add = |graph: &mut DiGraph<NodeData, EdgeData>, index: &mut HashMap<String, NodeIndex>, id: String, label: String| -> NodeIndex {
         if let Some(&ix) = index.get(&id) {
             return ix;
         }

@@ -78,6 +78,14 @@ works directly, you'll just need a Rust toolchain already in place first.
 
 # non-interactive scripted smoke test (no tty needed)
 ./target/release/wbird /path/to/beskar.db --demo
+
+# one engagement out of many (a store can hold several; they never mix in one graph).
+# Without --engagement, wbird loads the most recently touched engagement.
+./target/release/wbird /path/to/beskar.db --engagement 2
+
+# how many candidate chains to keep (default 50); 'all' keeps every one
+./target/release/wbird /path/to/beskar.db --max-candidates 10
+./target/release/wbird /path/to/beskar.db --max-candidates all
 ```
 
 ## Keybindings
@@ -105,8 +113,11 @@ against a target is still on you.
 ## Architecture
 
 ```
+src/lib.rs     the reusable library crate (`wbird`) a frontend can depend on
+src/session.rs open one engagement -> graph -> candidates (no terminal code)
 src/graph/     fact store -> attack graph, shortest-path, the query DSL
-src/coa/       candidate generation, Pareto front, choke-point analysis
+src/coa/       candidate generation, Pareto front, choke-point analysis, candidate_detail
 src/backends/  one file per tool, all implementing the shared Ability trait
-src/tui/       theme, dashboard layout, the interactive event loop
+src/tui/       theme, dashboard layout, app state, and the interactive event loop
+src/main.rs    thin CLI binary over the library
 ```
