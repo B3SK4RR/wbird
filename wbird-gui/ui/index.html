@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>wbird</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+          <rect x="1" y="1" width="30" height="30" rx="8" class="mark-bg"/>
+          <polyline points="7,10 11,22 16,13 21,22 25,10" class="mark-path"/>
+        </svg>
+        <div class="wordmark">
+          <span class="wordmark-name">wbird</span>
+          <span class="wordmark-sub" id="appVersion">attack-path planner</span>
+        </div>
+      </div>
+
+      <nav class="tabs" role="tablist" aria-label="Views">
+        <button class="tab" role="tab" data-tab="candidates" aria-selected="true" aria-controls="view">Candidates <span class="count" id="countCandidates">0</span></button>
+        <button class="tab" role="tab" data-tab="chain" aria-selected="false" aria-controls="view">Chain</button>
+        <button class="tab" role="tab" data-tab="facts" aria-selected="false" aria-controls="view">Facts</button>
+        <button class="tab" role="tab" data-tab="dispatch" aria-selected="false" aria-controls="view">Dispatch Log <span class="count" id="countDispatch">0</span></button>
+        <button class="tab" role="tab" data-tab="engagements" aria-selected="false" aria-controls="view">Engagements <span class="count" id="countEngagements">0</span></button>
+      </nav>
+
+      <div class="topbar-end">
+        <button class="chip" id="engagementChip" type="button" title="Switch engagement">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="engagementChipText">no engagement</span>
+        </button>
+        <button class="icon-btn" id="aboutBtn" type="button" aria-label="About wbird" title="About">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5" class="stroke"/><path d="M10 9v5M10 6.2v.1" class="stroke"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="statusbar">
+      <span class="status-item" id="statusStore" title="Fact store"></span>
+      <span class="status-sep" id="statusSep" aria-hidden="true"></span>
+      <span class="status-item" id="statusObjective"></span>
+      <span class="status-spacer"></span>
+      <span class="status-item muted" id="statusNote"></span>
+    </div>
+
+    <main class="view" id="view" role="tabpanel" tabindex="-1" aria-live="polite"></main>
+  </div>
+
+  <dialog id="aboutDialog" class="about">
+    <div class="about-card">
+      <div class="about-mark" aria-hidden="true"><pre>o──o──●
+   └──o──┘</pre></div>
+      <p class="about-line">Plan the flight before the first wingbeat.</p>
+      <dl class="about-meta">
+        <dt>Version</dt><dd id="aboutVersion">-</dd>
+        <dt>Fact store</dt><dd id="aboutStore">-</dd>
+        <dt>Network</dt><dd>None. Everything is bundled and runs offline.</dd>
+      </dl>
+      <div class="about-actions"><button class="btn" id="aboutClose" type="button">Close</button></div>
+    </div>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

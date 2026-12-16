@@ -1,0 +1,93 @@
+// Chain: the selected candidate as a timeline, from the start node to the objective, plus what
+// every candidate has in common. Node labels are the library's derivation text.
+
+import { esc, num, pad2, plural } from "../util.js";
+import { emptyPanel } from "./common.js";
+
+function node(label, sub, i, kind) {
+  return `
+    <div class="tl-node" style="--i:${Math.min(i, 12)}">
+      <div class="tl-rail"><span class="tl-dot ${kind}"></span><span class="tl-line"></span></div>
+      <div>
+        <div class="tl-label">${esc(label)}</div>
+        <div class="tl-sub">${esc(sub)}</div>
+      </div>
+    </div>`;
+}
+
+function edge(step, i) {
+  const backend = step.backend_name ? esc(step.backend_name) : "observed fact";
+  return `
+    <div class="tl-node" style="--i:${Math.min(i, 12)}">
+      <div class="tl-rail"><span class="tl-line${step.choke ? " choke" : ""}"></span></div>
+      <div class="tl-edge${step.choke ? " choke" : ""}">
+        <div class="tl-edge-top">
+          <span class="ability">${esc(step.ability)}</span>
+          <span class="badge${step.backend_name ? " accent" : ""}">${backend}</span>
+          ${step.choke ? '<span class="badge accent">shared</span>' : ""}
+        </div>
+        <div class="tl-edge-metrics">
+          <span>cost ${num(step.cost)}</span>
+          <span>detection ${num(step.detection_risk)}</span>
+          <span>reversibility ${num(step.reversibility)}</span>
+        </div>
+      </div>
+    </div>`;
+}
+
+export function render(ctx) {
+  const { session, state } = ctx;
+  if (session.candidates.length === 0) {
+    return `<div class="chain-layout">${emptyPanel("Chain", session.note || "No chain to show.")}</div>`;
+  }
+  const detail = state.details.get(state.selected);
+  if (!detail || detail.index !== state.selected) {
+    return `<div class="chain-layout">${emptyPanel("Chain", "Loading the selected chain...")}</div>`;
+  }
+
+  const rows = [];
+  const steps = detail.steps;
+  steps.forEach((step, i) => {
+    if (i === 0) rows.push(node(step.from_label, step.from, 0, "start"));
+    rows.push(edge(step, rows.length));
+    const last = i === steps.length - 1;
+    rows.push(node(step.to_label, step.to, rows.length, last ? "goal" : ""));
+  });
+
+  const summary = session.candidates[detail.index];
+  const shared = session.choke_points;
+  const sharedBody = session.candidates.length < 2
+    ? `<p class="overlap-note">Only one candidate is loaded, so there is nothing to compare against.</p>`
+    : shared.length === 0
+      ? `<p class="overlap-note">No single edge is crossed by every candidate.</p>`
+      : `<div class="shared-list">${shared.map((c) => `<div class="shared-item"><b>${esc(c.ability)}</b>  ${esc(c.from)}  →  ${esc(c.to)}</div>`).join("")}</div>`;
+
+  return `
+    <div class="chain-layout">
+      <section class="panel" style="display:flex;flex-direction:column;min-height:0;overflow:hidden">
+        <div class="panel-head">
+          <div class="detail-title">
+            <h2>candidate #${pad2(detail.index + 1)}</h2>
+            ${detail.pareto ? '<span class="badge accent"><span class="pareto-mark">◆</span> Pareto front</span>' : '<span class="badge">dominated</span>'}
+            <span class="faint">${plural(steps.length, "step")}</span>
+          </div>
+          <span class="spacer"></span>
+        </div>
+        <div class="timeline-scroll">
+          <div class="timeline">${rows.join("")}</div>
+        </div>
+      </section>
+      <div class="side-stack">
+        <section class="panel">
+          <div class="panel-head"><span class="panel-title">Totals</span></div>
+          <div class="big-number">${num(detail.total_cost)}</div>
+          <div class="overlap-note">total cost · detection ${num(detail.total_detection_risk)} · reversibility ${num(detail.min_reversibility)}</div>
+          <div class="overlap-note" style="padding-bottom:16px">${esc(summary.chain.join("  →  "))}</div>
+        </section>
+        <section class="panel" style="display:flex;flex-direction:column;min-height:0">
+          <div class="panel-head"><span class="panel-title">Shared by every candidate</span></div>
+          ${sharedBody}
+        </section>
+      </div>
+    </div>`;
+}
