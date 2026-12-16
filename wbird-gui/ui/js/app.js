@@ -16,6 +16,7 @@ import { PRESETS } from "./motion/spring.js";
 import { springElement, stopMotion } from "./motion/dom.js";
 import { captureRects, playFlip } from "./motion/flip.js";
 import { flourish, wirePressFeedback } from "./motion/feedback.js";
+import { wireSpotlight } from "./motion/spotlight.js";
 import { telemetry } from "./telemetry.js";
 
 const TABS = ["candidates", "chain", "facts", "dispatch", "engagements"];
@@ -50,6 +51,8 @@ export const state = {
   fatal: null,
   // The one step that is armed, running, or finished in this window. Null when none is.
   fire: null,
+  // What the backend reports about the OS and window: os ("macos", "windows", "linux") and backdrop.
+  env: { os: "unknown", backdrop: "none" },
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -95,6 +98,21 @@ async function loadStore({ path, engagement = null, from = null, to = null }) {
   }
 }
 
+/**
+ * Reads what the OS and the window really are, so CSS can branch on it. `data-backdrop` is "native"
+ * only when the backend applied a backdrop; the page never assumes one.
+ */
+async function applyEnvironment() {
+  try {
+    const info = await invoke("app_info");
+    state.env = { os: info.os, backdrop: info.backdrop };
+    document.documentElement.dataset.os = info.os;
+    document.documentElement.dataset.backdrop = info.backdrop;
+  } catch (_) {
+    // Without the environment the page keeps its opaque defaults, which is the safe fallback.
+  }
+}
+
 async function bootstrap() {
   if (!hasRuntime) {
     state.loading = false;
@@ -102,6 +120,7 @@ async function bootstrap() {
     renderAll();
     return;
   }
+  await applyEnvironment();
   try {
     const boot = await invoke("bootstrap");
     await applyBoot(boot);
@@ -1143,6 +1162,7 @@ document.addEventListener("keydown", async (event) => {
 
 $("#engagementChip").addEventListener("click", () => setTab("engagements"));
 wirePressFeedback();
+wireSpotlight();
 $("#aboutBtn").addEventListener("click", () => $("#aboutDialog").showModal());
 $("#aboutClose").addEventListener("click", () => $("#aboutDialog").close());
 

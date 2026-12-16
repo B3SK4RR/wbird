@@ -7,6 +7,7 @@ mod fire;
 mod model;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use audit::LogEntry;
@@ -27,6 +28,8 @@ struct Shared {
     audit: PathBuf,
     /// Progress of the most recent fired command, so the UI can show its real pid and state.
     progress: Mutex<Option<Arc<Progress>>>,
+    /// Whether the OS backdrop was really applied at startup. Set once by `setup`.
+    native_backdrop: AtomicBool,
 }
 
 fn with_view<T>(shared: &Shared, f: impl FnOnce(&mut Loaded) -> Result<T, String>) -> Result<T, String> {
@@ -201,7 +204,12 @@ fn run_query(shared: State<'_, Shared>, query: String) -> Result<QueryDto, Strin
 
 #[tauri::command]
 fn app_info(shared: State<'_, Shared>) -> model::AppInfo {
-    model::AppInfo { version: env!("CARGO_PKG_VERSION"), default_db: shared.defaults.db_path.clone() }
+    model::AppInfo {
+        version: env!("CARGO_PKG_VERSION"),
+        default_db: shared.defaults.db_path.clone(),
+        os: std::env::consts::OS,
+        backdrop: if shared.native_backdrop.load(Ordering::SeqCst) { "native" } else { "none" },
+    }
 }
 
 /// Where the audit log lives. `WBIRD_AUDIT_LOG` overrides it (tests use this to stay off real data).
@@ -231,26 +239,27 @@ fn default_request() -> Result<LoadRequest, String> {
     })
 }
 
-/// Asks the OS for a translucent backdrop behind the window's transparent edges. The app's own panels
-/// are opaque, so the backdrop only shows at the outer shell. Each platform's call is best-effort: a
-/// failure is ignored, because a window without the effect is still a fully working window.
+/// Asks the OS for a translucent backdrop behind the window's transparent edges, and reports whether one
+/// was really applied. The app's chrome (top bar, status bar, footer) is translucent only when this
+/// returns true, and the content canvas is always opaque (see styles.css). Each platform's call is
+/// best-effort: a failure is reported as `false`, and the window is still a fully working window.
 /// Linux has no backdrop API in `window-vibrancy` (every call returns `UnsupportedPlatform`), so it
-/// is not called there; the compositor decides what, if anything, shows behind the window.
-fn apply_native_backdrop(window: &tauri::WebviewWindow) {
+/// always reports `false`; the compositor decides what, if anything, shows behind the window.
+fn apply_native_backdrop(window: &tauri::WebviewWindow) -> bool {
     #[cfg(target_os = "windows")]
     {
         // Mica is the Windows 11 backdrop. Windows 10 has no Mica, so fall back to acrylic there.
-        if window_vibrancy::apply_mica(window, Some(true)).is_err() {
-            let _ = window_vibrancy::apply_acrylic(window, Some((12, 15, 20, 150)));
-        }
+        window_vibrancy::apply_mica(window, Some(true)).is_ok()
+            || window_vibrancy::apply_acrylic(window, Some((12, 15, 20, 150))).is_ok()
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = window_vibrancy::apply_vibrancy(window, window_vibrancy::NSVisualEffectMaterial::HudWindow, None, None);
+        window_vibrancy::apply_vibrancy(window, window_vibrancy::NSVisualEffectMaterial::HudWindow, None, None).is_ok()
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = window;
+        false
     }
 }
 
@@ -264,10 +273,17 @@ fn main() {
     };
 
     tauri::Builder::default()
-        .manage(Shared { view: Mutex::new(None), defaults, audit: audit_path(), progress: Mutex::new(None) })
+        .manage(Shared {
+            view: Mutex::new(None),
+            defaults,
+            audit: audit_path(),
+            progress: Mutex::new(None),
+            native_backdrop: AtomicBool::new(false),
+        })
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
-                apply_native_backdrop(&window);
+                let applied = apply_native_backdrop(&window);
+                app.state::<Shared>().native_backdrop.store(applied, Ordering::SeqCst);
             }
             Ok(())
         })
