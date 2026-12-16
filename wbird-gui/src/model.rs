@@ -100,11 +100,19 @@ pub struct ServiceRow {
     pub version: String,
 }
 
+/// What the GUI receives in place of a credential's secret. Computed here, before serialization:
+/// the raw value is never put into any view model. Only `reveal_credential_secret` returns it, and
+/// only when the frontend asks for that one credential.
+pub const MASKED_SECRET: &str = "••••••";
+
 #[derive(Serialize)]
 pub struct CredentialRow {
+    /// Position in the loaded store's credential list. Pass it to `reveal_credential_secret`. It
+    /// is an index, not the secret, so it is safe to send in every payload.
+    pub id: usize,
     pub target: String,
     pub principal: String,
-    pub secret: String,
+    pub secret: &'static str,
     pub kind: String,
     pub port: Option<i64>,
     pub service: Option<String>,
@@ -311,8 +319,9 @@ fn check_store(path: &str) -> StoreStatus {
 }
 
 /// Credential node ids embed the secret (`cred:<host>:<principal>:<secret>`, the same format the
-/// graph uses). Every node id the GUI shows goes through this, so a secret appears only in the
-/// Facts table, and only after the reveal toggle.
+/// graph uses). Every node id that goes into a payload goes through this, so no payload carries a
+/// raw secret through an id. The credential table's own `secret` field is masked separately, in
+/// `facts_dto`.
 pub struct IdMasker(HashMap<String, String>);
 
 impl IdMasker {
@@ -361,10 +370,7 @@ fn session_dto(view: &Loaded) -> SessionDto {
         })
         .collect();
 
-    let choke: Vec<ChokeDto> = choke_points(&view.app.candidates)
-        .into_iter()
-        .map(|(from, to, ability)| ChokeDto { from, to, ability })
-        .collect();
+    let choke = choke_dtos(&view.app.candidates, &masker);
 
     let note = if facts.targets.is_empty() {
         Some("No target has been recorded in this engagement yet, so there is nothing to plan from.".to_string())
@@ -385,6 +391,15 @@ fn session_dto(view: &Loaded) -> SessionDto {
         facts: facts_dto(facts),
         note,
     }
+}
+
+/// Choke edges for the payload. Their endpoints are raw graph node ids, so they go through the
+/// masker like every other id the GUI sends.
+fn choke_dtos(candidates: &[Operation], m: &IdMasker) -> Vec<ChokeDto> {
+    choke_points(candidates)
+        .into_iter()
+        .map(|(from, to, ability)| ChokeDto { from: m.mask(&from), to: m.mask(&to), ability })
+        .collect()
 }
 
 fn chain_labels(g: &FactGraph, c: &Operation, m: &IdMasker) -> Vec<String> {
@@ -422,10 +437,12 @@ fn facts_dto(facts: &FactSet) -> FactsDto {
         credentials: facts
             .credentials
             .iter()
-            .map(|c| CredentialRow {
+            .enumerate()
+            .map(|(id, c)| CredentialRow {
+                id,
                 target: host(c.target_id),
                 principal: c.principal.clone(),
-                secret: c.secret.clone(),
+                secret: MASKED_SECRET,
                 kind: c.kind.clone(),
                 port: c.port,
                 service: c.service.clone(),
@@ -493,6 +510,16 @@ pub fn candidate_detail_dto(view: &Loaded, index: usize) -> Result<CandidateDeta
         pareto: front.iter().any(|f| f == op),
         steps,
     })
+}
+
+/// The raw secret of one credential, by its `CredentialRow::id`. This is the only place the raw
+/// value leaves the backend, and it is called only when the operator asks to reveal secrets.
+pub fn reveal_credential_secret(view: &Loaded, id: usize) -> Result<String, String> {
+    view.facts
+        .credentials
+        .get(id)
+        .map(|c| c.secret.clone())
+        .ok_or_else(|| format!("no credential #{id} in this engagement"))
 }
 
 /// Sets one editable field of one step (`"ability"` or a backend's declared parameter), through
@@ -583,6 +610,7 @@ pub fn now_ms() -> u64 {
 mod tests {
     use super::*;
     use rusqlite::{params, Connection};
+    use wbird::{Operation, OperationStep};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     /// Same engagement schema Amban writes (see wbird's tests/support). Two engagements that
@@ -794,6 +822,63 @@ mod tests {
         for n in &q.nodes {
             assert!(!n.id.contains("bravo-pass"), "{}", n.id);
         }
+    }
+
+    /// The serialized payload is what the webview receives. A raw secret must not be in it; the
+    /// masked placeholder must be (so the check cannot pass just because nothing was serialized).
+    #[test]
+    fn serialized_payloads_never_contain_a_raw_secret() {
+        let s = Scratch::new("payload");
+        two_engagement_store(&s.path());
+        let (boot, view) = load(&req(&s.path(), Some(2)));
+        let view = view.unwrap();
+        let json = serde_json::to_string(&boot).unwrap();
+        assert!(!json.contains("bravo-pass"), "raw secret leaked into the session payload: {json}");
+        assert!(json.contains(MASKED_SECRET), "credential row should carry the masked form: {json}");
+        let q = query_dto(&view, "NODES WHERE kind = Credential").unwrap();
+        let qjson = serde_json::to_string(&q).unwrap();
+        assert!(!qjson.contains("bravo-pass"), "raw secret leaked into a query payload: {qjson}");
+    }
+
+    /// A credential node can be a choke point, and its id embeds the secret. The choke list must
+    /// carry the masked id.
+    #[test]
+    fn choke_points_carry_masked_node_ids_not_the_secret() {
+        let s = Scratch::new("choke");
+        two_engagement_store(&s.path());
+        let (_, view) = load(&req(&s.path(), Some(2)));
+        let view = view.unwrap();
+        let masker = IdMasker::new(&view.facts);
+        let step = |from: &str, to: &str| OperationStep {
+            from: from.into(),
+            to: to.into(),
+            ability: "use_credential".into(),
+            cost: 1.0,
+            detection_risk: 0.1,
+            reversibility: 0.9,
+            params: wbird::backends::AbilityParams::new(),
+        };
+        let through_cred = "cred:10.10.11.5:svc:bravo-pass";
+        let a = Operation::from_steps(vec![step("target:10.10.11.5", through_cred), step(through_cred, "access:10.10.11.5:svc:user")]);
+        let b = Operation::from_steps(vec![step("target:10.10.11.5", through_cred), step(through_cred, "target:10.10.11.5")]);
+        let dtos = choke_dtos(&[a, b], &masker);
+        assert!(!dtos.is_empty(), "the shared first edge should be a choke point");
+        let json = serde_json::to_string(&dtos).unwrap();
+        assert!(!json.contains("bravo-pass"), "raw secret leaked through a choke point: {json}");
+        assert!(json.contains("cred:10.10.11.5:svc:••••••"), "{json}");
+    }
+
+    /// The raw value comes back only from the explicit reveal call, by credential index.
+    #[test]
+    fn reveal_returns_one_secret_on_request_and_rejects_unknown_ids() {
+        let s = Scratch::new("reveal");
+        two_engagement_store(&s.path());
+        let (boot, view) = load(&req(&s.path(), Some(2)));
+        let view = view.unwrap();
+        let row = &boot.session.as_ref().unwrap().facts.credentials[0];
+        assert_eq!(row.secret, MASKED_SECRET);
+        assert_eq!(reveal_credential_secret(&view, row.id).unwrap(), "bravo-pass");
+        assert!(reveal_credential_secret(&view, 99).is_err());
     }
 
     #[test]
