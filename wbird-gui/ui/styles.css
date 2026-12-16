@@ -112,16 +112,21 @@ button, input, select { font: inherit; color: inherit; }
 .wordmark-name { font-family: var(--font-mono); font-weight: 700; font-size: 17px; letter-spacing: 0.02em; color: var(--text); }
 .wordmark-sub { font-size: 11px; color: var(--text-3); letter-spacing: 0.04em; }
 
-.tabs { display: flex; gap: 2px; justify-self: center; padding: 3px; border-radius: 11px; background: var(--bg-1); border: 1px solid var(--line); box-shadow: var(--inset-hi); }
+.tabs { position: relative; display: flex; gap: 2px; justify-self: center; padding: 3px; border-radius: 11px; background: var(--bg-1); border: 1px solid var(--line); box-shadow: var(--inset-hi); }
+/* One pill behind the tabs. A spring moves it from tab to tab, so the selection travels instead of jumping. */
+.tab-indicator {
+  position: absolute; top: 3px; bottom: 3px; left: 0; width: 0; border-radius: 8px; z-index: 0; pointer-events: none;
+  background: var(--bg-4); box-shadow: var(--inset-hi), 0 0 0 1px var(--accent-line), 0 0 18px -8px rgba(57, 230, 194, 0.6);
+}
 
 .tab {
-  appearance: none; border: 0; background: transparent; cursor: pointer;
+  appearance: none; border: 0; background: transparent; cursor: pointer; position: relative; z-index: 1;
   padding: 7px 13px; border-radius: 8px; color: var(--text-2); font-weight: 500; font-size: 13px;
   display: inline-flex; align-items: center; gap: 7px; white-space: nowrap;
   transition: color 120ms var(--ease);
 }
 .tab:hover { color: var(--text); background: rgba(255, 255, 255, 0.03); }
-.tab[aria-selected="true"] { color: var(--accent-strong); background: var(--bg-4); box-shadow: var(--inset-hi), 0 0 0 1px var(--accent-line), 0 0 18px -8px rgba(57, 230, 194, 0.6); }
+.tab[aria-selected="true"] { color: var(--accent-strong); }
 
 .count {
   font-family: var(--font-mono); font-size: 11px; line-height: 1; padding: 3px 6px; border-radius: 999px;
@@ -466,16 +471,13 @@ td.dim { color: var(--text-2); }
 .palette-layer {
   position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-start; justify-content: center;
   padding-top: 14vh; background: rgba(3, 5, 8, 0.56); backdrop-filter: blur(3px);
-  animation: fade-in 160ms var(--ease);
 }
 .palette-layer[hidden] { display: none; }
 .palette {
   width: min(620px, calc(100vw - 48px)); max-height: 62vh; display: flex; flex-direction: column; overflow: hidden;
   background: linear-gradient(180deg, var(--bg-3), var(--bg-1)); border: 1px solid var(--line-strong); border-radius: 13px;
   box-shadow: var(--inset-hi), 0 40px 90px -24px rgba(0, 0, 0, 0.95), var(--accent-glow);
-  animation: palette-in 200ms var(--ease) both;
 }
-@keyframes palette-in { from { opacity: 0; transform: translateY(-6px) scale(0.985); } to { opacity: 1; transform: none; } }
 .palette-field { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
 .palette-prompt { font-family: var(--font-mono); font-size: 15px; color: var(--accent); }
 .palette-input {
@@ -544,7 +546,7 @@ dialog.about[open] { animation: rise 260ms var(--ease) both; }
 .assumed-banner { align-items: center; animation: rise 360ms var(--ease) both; }
 .assumed-banner b { color: var(--accent-strong); font-weight: 600; }
 
-.fire { margin-top: 12px; border-radius: 10px; padding: 11px 12px; display: flex; flex-direction: column; gap: 9px; border: 1px solid var(--line); background: var(--bg-1); position: relative; overflow: hidden; animation: rise 280ms var(--ease) both; }
+.fire { margin-top: 12px; border-radius: 10px; padding: 11px 12px; display: flex; flex-direction: column; gap: 9px; border: 1px solid var(--line); background: var(--bg-1); position: relative; overflow: hidden; }
 .fire-head { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; font-family: var(--font-mono); font-size: 11.5px; color: var(--text-2); }
 .fire-head .spacer { flex: 1; }
 .fire-cmd { margin: 0; padding: 9px 11px; border-radius: 8px; background: #03060a; border: 1px solid var(--line); font-family: var(--font-mono); font-size: 11.5px; color: var(--text); white-space: pre-wrap; word-break: break-all; }
@@ -559,7 +561,7 @@ dialog.about[open] { animation: rise 260ms var(--ease) both; }
 .log-entry.live { border-color: var(--accent-line); }
 
 /* Armed: a slow accent pulse on the border, so an armed step cannot be mistaken for an idle one. */
-.fire.armed { border-color: var(--accent-line); background: linear-gradient(180deg, rgba(57, 230, 194, 0.07), var(--bg-1) 70%); animation: rise 280ms var(--ease) both, arm-glow 2.2s ease-in-out infinite; }
+.fire.armed { border-color: var(--accent-line); background: linear-gradient(180deg, rgba(57, 230, 194, 0.07), var(--bg-1) 70%); animation: arm-glow 2.2s ease-in-out infinite; }
 @keyframes arm-glow { 0%, 100% { box-shadow: var(--inset-hi), 0 0 0 0 rgba(57, 230, 194, 0); } 50% { box-shadow: var(--inset-hi), 0 0 0 4px rgba(57, 230, 194, 0.12), 0 0 26px -8px rgba(57, 230, 194, 0.55); } }
 
 /* Running: a dot that pulses and a sweep that moves for as long as the real process is alive. The
@@ -571,14 +573,13 @@ dialog.about[open] { animation: rise 260ms var(--ease) both; }
 .sweep i { position: absolute; top: 0; bottom: 0; width: 38%; border-radius: 3px; background: linear-gradient(90deg, transparent, var(--accent), transparent); animation: sweep 1.3s var(--ease) infinite; }
 @keyframes sweep { from { left: -40%; } to { left: 102%; } }
 
-/* Result: a verdict mark that pops in on success and a short shake on failure, each shown once. */
-.verdict-mark { width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center; font-weight: 700; font-size: 13px; flex: none; animation: pop 420ms var(--ease) both; }
+/* Result: the panel and its verdict mark are entered by a spring (see motion/), not a keyframe, so a
+ * spring's final value is what stays on screen. */
+.verdict-mark { width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center; font-weight: 700; font-size: 13px; flex: none; }
 .verdict-mark.ok { color: #04211b; background: var(--accent); box-shadow: 0 0 18px -2px rgba(57, 230, 194, 0.8); }
 .verdict-mark.err { color: var(--danger); background: var(--danger-soft); border: 1px solid rgba(255, 107, 122, 0.45); }
-@keyframes pop { 0% { transform: scale(0.4); opacity: 0; } 60% { transform: scale(1.12); opacity: 1; } 100% { transform: scale(1); } }
 .fire.result.ok { border-color: var(--accent-line); background: linear-gradient(180deg, rgba(57, 230, 194, 0.06), var(--bg-1) 60%); }
-.fire.result.err { border-color: rgba(255, 107, 122, 0.45); animation: rise 280ms var(--ease) both, shake 420ms var(--ease); }
-@keyframes shake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-5px); } 40% { transform: translateX(5px); } 60% { transform: translateX(-3px); } 80% { transform: translateX(2px); } }
+.fire.result.err { border-color: rgba(255, 107, 122, 0.45); }
 .fire.refused, .fire[data-fire-state="refused"] { border-color: rgba(255, 107, 122, 0.35); }
 
 @media (max-width: 1180px) {
