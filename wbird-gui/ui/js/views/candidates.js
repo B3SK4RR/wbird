@@ -11,7 +11,15 @@ const SORTS = [
   ["cost", "Cost"],
   ["risk", "Detection"],
   ["rev", "Reversibility"],
+  ["blast", "Blast radius"],
 ];
+
+/** The badge class for a blast-radius label: quiet stays neutral, noticeable warns, loud is red. */
+function blastBadgeClass(label) {
+  return { noticeable: "warn", loud: "danger" }[label] ?? "";
+}
+
+const BLAST_TITLE = "How far this action could reach beyond its intended target if it goes wrong: a service crash, an account lockout, or a real third party such as a phishing recipient. 0 is contained, 1 is far-reaching.";
 
 const CAPS = [
   ["default", "50 (default)"],
@@ -27,6 +35,7 @@ function visibleCandidates(session, state) {
     cost: (c) => c.total_cost,
     risk: (c) => c.total_detection_risk,
     rev: (c) => -c.min_reversibility,
+    blast: (c) => c.total_blast_radius,
   }[state.sort] ?? ((c) => c.total_cost);
   list.sort((a, b) => key(a) - key(b) || a.index - b.index);
   return list;
@@ -68,6 +77,19 @@ function toolbar(ctx, shown, total) {
     </section>`;
 }
 
+/** Shown above the list when this view was started from a step whose output was recorded in the store. */
+function groundedBanner(session) {
+  if (!session.grounded) return "";
+  const g = session.grounded;
+  const facts = g.recorded.map((r) => `<b>${esc(r)}</b>`).join(", ");
+  return `
+    <div class="notice assumed-banner" role="status">
+      <span class="glyph">→</span>
+      <span>continuing from: <b>${esc(g.ability)}</b> reached <b>${esc(g.from_label)}</b>. Its output was read back and
+        recorded in the store: ${facts}. These candidates are reloaded from the store, so they reflect those facts.</span>
+    </div>`;
+}
+
 /** Shown above the list when this view was started from a step that is assumed to have worked. */
 function assumedBanner(session) {
   if (!session.assumed) return "";
@@ -80,7 +102,7 @@ function assumedBanner(session) {
     </div>`;
 }
 
-function row(c, i, maxCost, maxRisk, minCost, selected) {
+function row(c, i, maxCost, maxRisk, maxBlast, minCost, selected) {
   const cheapest = c.total_cost === minCost;
   const risky = maxRisk > 0 && c.total_detection_risk / maxRisk >= 0.75;
   const headline = c.techniques.length ? c.techniques.join(" → ") : "(no techniques)";
@@ -101,6 +123,8 @@ function row(c, i, maxCost, maxRisk, minCost, selected) {
         <span class="meter warn"><i style="width:${pct(c.total_detection_risk, maxRisk)}%"></i></span></span>
       <span class="num">${num(c.min_reversibility)}
         <span class="meter"><i style="width:${Math.round(c.min_reversibility * 100)}%"></i></span></span>
+      <span class="num${c.blast_label === "loud" ? " hot" : ""}" title="${esc(BLAST_TITLE)}">${num(c.total_blast_radius)}
+        <span class="badge ${blastBadgeClass(c.blast_label)}">${esc(c.blast_label)}</span></span>
     </button>`;
 }
 
@@ -109,18 +133,19 @@ function listPanel(ctx, shown) {
   const all = session.candidates;
   const maxCost = Math.max(0, ...all.map((c) => c.total_cost));
   const maxRisk = Math.max(0, ...all.map((c) => c.total_detection_risk));
+  const maxBlast = Math.max(0, ...all.map((c) => c.total_blast_radius));
   const minCost = Math.min(...all.map((c) => c.total_cost));
   let body;
   if (shown.length === 0) {
     const msg = all.length === 0 ? "Nothing to rank yet. See the reason in the detail pane." : "No candidate matches the Pareto filter.";
     body = `<p class="muted" style="padding:14px 10px">${esc(msg)}</p>`;
   } else {
-    body = shown.map((c, i) => row(c, i, maxCost, maxRisk, minCost, c.index === state.selected)).join("");
+    body = shown.map((c, i) => row(c, i, maxCost, maxRisk, maxBlast, minCost, c.index === state.selected)).join("");
   }
   return `
     <div class="panel list-panel">
       <div class="list-head" role="presentation">
-        <span></span><span>techniques</span><span class="num">cost</span><span class="num">risk</span><span class="num">rev</span>
+        <span></span><span>techniques</span><span class="num">cost</span><span class="num">risk</span><span class="num">rev</span><span class="num">blast</span>
       </div>
       <div class="cand-list" role="listbox" aria-label="Candidates">${body}</div>
     </div>`;
@@ -203,13 +228,14 @@ function fireBlock(step, detail, ctx) {
           <span class="badge ${ok ? "accent" : "danger"}">${ok ? "succeeded" : "failed"}</span>
           <span class="faint">${esc(r.outcome)}</span>
         </div>
+        ${here.note ? `<p class="faint fire-note">${esc(here.note)}</p>` : ""}
         <pre class="fire-cmd">${esc(here.command)}</pre>
         ${r.stdout ? `<div class="stream"><span class="eyebrow">stdout</span><pre class="outcome ok">${esc(r.stdout)}</pre></div>` : ""}
         ${r.stderr ? `<div class="stream"><span class="eyebrow">stderr</span><pre class="outcome err">${esc(r.stderr)}</pre></div>` : ""}
         <div class="fire-actions">
           ${ok ? `<button class="btn primary" type="button" data-action="chain-further">Chain further from here</button>` : ""}
           <button class="btn ghost small" type="button" data-action="fire-dismiss">Dismiss</button>
-          ${ok ? `<span class="faint">Continues from this step's destination, assuming it worked.</span>` : ""}
+          ${ok ? `<span class="faint">${here.recorded?.length ? "Continues from this step's destination, reloaded from the facts its output recorded." : "Continues from this step's destination, assuming it worked."}</span>` : ""}
         </div>
       </div>`;
   }
@@ -228,6 +254,7 @@ function techniqueCard(step, ordinal, i, ctx, detail, context) {
   const last = outcomes[0];
   const backendBadge = `<span class="badge accent" title="Backend that builds this step's command">${esc(step.backend_name)}</span>`;
   const riskBadge = `<span class="badge" title="${esc(step.risk_source_text)}">risk: backend</span>`;
+  const blastTag = `<span class="badge ${blastBadgeClass(step.blast_label)}" title="${esc(BLAST_TITLE)}">blast: ${esc(step.blast_label)}</span>`;
   const foundVia = context.length
     ? `<div class="found-via"><span class="found-via-label">found via</span> ${context.map((s) => esc(contextPhrase(s))).join(" · ")}</div>`
     : "";
@@ -246,6 +273,7 @@ function techniqueCard(step, ordinal, i, ctx, detail, context) {
         <span class="ability">${esc(step.ability)}</span>
         ${backendBadge}
         ${riskBadge}
+        ${blastTag}
         ${step.choke ? '<span class="badge accent">shared by every candidate</span>' : ""}
       </div>
       ${foundVia}
@@ -259,6 +287,7 @@ function techniqueCard(step, ordinal, i, ctx, detail, context) {
         <span>cost <b>${num(step.cost)}</b></span>
         <span>detection <b>${num(step.detection_risk)}</b></span>
         <span>reversibility <b>${num(step.reversibility)}</b></span>
+        <span title="${esc(BLAST_TITLE)}">blast radius <b>${num(step.blast_radius)}</b> <span class="badge ${blastBadgeClass(step.blast_label)}">${esc(step.blast_label)}</span></span>
       </div>
       <p class="rationale">${esc(step.rationale)}</p>
       <pre class="derivation">${esc(derivationText(step))}</pre>
@@ -335,6 +364,7 @@ export function render(ctx) {
   const shown = session.candidates.length ? visibleCandidates(session, state) : [];
   return `
     ${toolbar(ctx, shown.length, session.candidates.length)}
+    ${groundedBanner(session)}
     ${assumedBanner(session)}
     <section class="master-detail">
       ${listPanel(ctx, shown)}

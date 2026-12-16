@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use audit::LogEntry;
 use fire::{ArmReply, Progress};
-use model::{AssumedStep, BootState, CandidateDetailDto, LoadRequest, Loaded, QueryDto};
+use model::{BootState, CandidateDetailDto, ChainBasis, LoadRequest, Loaded, QueryDto};
 use serde::Serialize;
 use tauri::State;
 use wbird::parse_args;
@@ -42,8 +42,8 @@ fn lock_recovering<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Loads a store, replaces the live view, and returns what the UI needs to render it. A failed
 /// load clears the live view so stale candidates can never be shown against a new store. Every
 /// load starts a new generation, which invalidates any armed step from the previous one.
-fn load_into(shared: &Shared, req: &LoadRequest, assumed: Option<AssumedStep>) -> BootState {
-    let (boot, view) = model::load_with(req, assumed);
+fn load_into(shared: &Shared, req: &LoadRequest, basis: ChainBasis) -> BootState {
+    let (boot, view) = model::load_with(req, basis);
     let mut guard = lock_recovering(&shared.view);
     let generation = guard.as_ref().map_or(0, |v| v.generation) + 1;
     *guard = view.map(|mut v| {
@@ -59,7 +59,7 @@ fn nonempty(s: Option<String>) -> Option<String> {
 
 #[tauri::command]
 fn bootstrap(shared: State<'_, Shared>) -> BootState {
-    load_into(&shared, &shared.defaults, None)
+    load_into(&shared, &shared.defaults, ChainBasis::Fresh)
 }
 
 #[tauri::command]
@@ -78,7 +78,7 @@ fn load_store(
         to: nonempty(to),
         max_candidates: model::cap_from_ipc(max_candidates),
     };
-    load_into(&shared, &req, None)
+    load_into(&shared, &req, ChainBasis::Fresh)
 }
 
 #[tauri::command]
@@ -136,6 +136,10 @@ fn cancel_fire(shared: State<'_, Shared>) -> Result<(), String> {
 pub struct FireReply {
     pub entry: LogEntry,
     pub ok: bool,
+    /// The rows written to the store from this run's output. Empty when none were recognized.
+    pub recorded: Vec<String>,
+    /// One plain-language sentence on what was recognized, or why the step is chained as assumed.
+    pub note: String,
 }
 
 /// Second half of a fire: re-checks everything against the arm, writes the audit record, runs the
@@ -153,11 +157,11 @@ async fn confirm_fire(shared: State<'_, Shared>, token: u64) -> Result<FireReply
         .await
         .map_err(|e| format!("the runner stopped unexpectedly: {e}"))?;
 
-    let entry = {
+    let fin = {
         let mut guard = lock_recovering(&shared.view);
         fire::finish(guard.as_mut(), &shared.audit, &plan, &run)?
     };
-    Ok(FireReply { ok: entry.ok, entry })
+    Ok(FireReply { ok: fin.entry.ok, entry: fin.entry, recorded: fin.recorded, note: fin.note })
 }
 
 #[derive(Serialize)]
@@ -182,11 +186,12 @@ fn fire_status(shared: State<'_, Shared>) -> FireStatus {
 }
 
 /// "Chain further": starts a new view FROM the destination of a step that just fired successfully.
-/// The new candidates assume that step worked. Its result is not parsed into new facts.
+/// When the step's output was recorded in the store, the view reloads from the store, so its
+/// candidates reflect those facts. Otherwise the view assumes the step worked.
 #[tauri::command]
 fn chain_from_step(shared: State<'_, Shared>, candidate: usize, step: usize) -> Result<BootState, String> {
-    let (req, assumed) = with_view(&shared, |v| model::chain_request(v, candidate, step))?;
-    Ok(load_into(&shared, &req, Some(assumed)))
+    let (req, basis) = with_view(&shared, |v| model::chain_request(v, candidate, step))?;
+    Ok(load_into(&shared, &req, basis))
 }
 
 #[tauri::command]
