@@ -53,6 +53,7 @@ pub const NODE_KIND_STYLES: &[(&str, &str, &str)] = &[
     ("WbirdStabilizedAccess", "lock-open", "#87afaf"),
     ("WbirdLoot", "gem", "#d7af5f"),
     ("WbirdEscalation", "angles-up", "#d7af5f"),
+    ("WbirdFinding", "bug", "#d78787"),
 ];
 
 /// Primary OpenGraph kind for one wbird node.
@@ -62,6 +63,7 @@ pub fn node_kind_name(n: &NodeData) -> &'static str {
         NodeKind::Service => "WbirdService",
         NodeKind::Credential => "WbirdCredential",
         NodeKind::Access => "WbirdAccess",
+        NodeKind::Finding => "WbirdFinding",
         NodeKind::Hypothetical => {
             let rest = n.id.strip_prefix("hypothetical:").unwrap_or("");
             match rest.split(':').next().unwrap_or("") {
@@ -147,6 +149,20 @@ fn node_properties(g: &FactGraph, n: &NodeData) -> Map<String, Value> {
                 }
             }
             p.insert("principal".into(), json!(principal));
+        }
+        NodeKind::Finding => {
+            if let Some(rest) = n.id.strip_prefix("finding:") {
+                let mut it = rest.splitn(3, ':');
+                if let Some(host) = it.next() {
+                    p.insert("host".into(), json!(host));
+                }
+                if let Some(source) = it.next() {
+                    p.insert("source".into(), json!(source));
+                }
+                if let Some(reference) = it.next() {
+                    p.insert("ref".into(), json!(reference));
+                }
+            }
         }
         NodeKind::Hypothetical => {
             if let Some(rest) = n.id.strip_prefix("hypothetical:") {

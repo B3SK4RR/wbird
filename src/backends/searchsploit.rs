@@ -9,7 +9,10 @@ impl Ability for Searchsploit {
 
     fn build_command(&self, params: &AbilityParams) -> Result<String, String> {
         let query = params.get("query").ok_or("missing required param: query")?;
-        Ok(format!("searchsploit --disable-colour {query}"))
+        // `-j` makes searchsploit emit JSON: full (untruncated) titles, the EDB-ID, and the CVE
+        // codes, all of which the output parser reads back into findings. The human table truncates
+        // titles to the terminal width and carries no CVE, so it can't be parsed reliably.
+        Ok(format!("searchsploit -j {query}"))
     }
 
     fn editable_fields(&self) -> &'static [&'static str] {
@@ -29,7 +32,7 @@ mod tests {
     fn builds_exact_command() {
         let p = AbilityParams::new().with("query", "Apache 2.4.49");
         let cmd = Searchsploit.build_command(&p).unwrap();
-        assert_eq!(cmd, "searchsploit --disable-colour Apache 2.4.49");
+        assert_eq!(cmd, "searchsploit -j Apache 2.4.49");
     }
 
     #[test]

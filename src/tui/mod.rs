@@ -87,7 +87,7 @@ mod tests {
         app.dispatch_selected();
         let last = app.dispatch_log.last().unwrap();
         assert_eq!(last.ability, "searchsploit_lookup");
-        assert_eq!(last.outcome, "searchsploit --disable-colour OpenSSH 8.2");
+        assert_eq!(last.outcome, "searchsploit -j OpenSSH 8.2");
     }
 
     /// An empty candidate list must never panic any App method — this is what main.rs relies on

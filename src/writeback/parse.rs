@@ -36,6 +36,18 @@ pub enum NewFact {
         proto: Option<String>,
         service: Option<String>,
     },
+    /// A row for `findings` — an exploit candidate (searchsploit) or scan hit (nuclei). `r#ref` is
+    /// a stable id for dedup (edb path, template-id); `cve` is set only when the source names one.
+    Finding {
+        source: String,
+        r#ref: String,
+        name: String,
+        cve: Option<String>,
+        severity: String,
+        port: Option<i64>,
+        proto: Option<String>,
+        service: Option<String>,
+    },
 }
 
 /// What a parser recognized in one run.
@@ -58,6 +70,7 @@ pub fn parse_output(ability: &str, argv: &[String], stdout: &str) -> Option<Pars
         "netexec_smb_auth_check" => Some(parse_netexec(argv, stdout)),
         "impacket_secretsdump" => Some(parse_secretsdump(argv, stdout)),
         "nuclei_scan" => Some(parse_nuclei(argv, stdout)),
+        "searchsploit_lookup" => Some(parse_searchsploit(stdout)),
         _ => None,
     }
 }
@@ -237,15 +250,120 @@ fn nuclei_finding(line: &str) -> bool {
     !rest.is_empty() && !rest.contains(char::is_whitespace)
 }
 
-fn parse_nuclei(argv: &[String], stdout: &str) -> Parsed {
-    let host = argv.get(2).cloned().unwrap_or_default();
-    let findings = stdout.lines().filter(|l| nuclei_finding(l)).count();
-    Parsed {
-        host,
-        facts: vec![],
-        note: format!("nuclei printed {findings} finding(s); not recorded, because Amban's fact tables have no finding kind"),
-        secrets: vec![],
+/// `(template-id, severity)` from a line that already passed [`nuclei_finding`] (three `[...]`
+/// fields then a target). Field 0 is the template id, field 2 the severity.
+fn nuclei_tid_sev(line: &str) -> Option<(String, String)> {
+    let mut rest = line.trim();
+    let mut fields: [&str; 3] = [""; 3];
+    for f in fields.iter_mut() {
+        let r = rest.strip_prefix('[')?;
+        let (field, after) = r.split_once(']')?;
+        *f = field;
+        rest = after.strip_prefix(' ').unwrap_or("");
     }
+    Some((fields[0].to_string(), fields[2].to_string()))
+}
+
+/// True for a CVE id like `CVE-2021-23017`: `CVE-`, then a year, a hyphen, and digits.
+fn is_cve(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("CVE-") else { return false };
+    let Some((year, num)) = rest.split_once('-') else { return false };
+    year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit()) && !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `(bare host, port)` from a nuclei `-u` value such as `https://10.129.2.223:443/x` or
+/// `http://[::1]:8080`. Scheme and path are stripped; the port defaults from the scheme when the
+/// value carries none (443 for https, 80 for http). Returns an empty host when nothing parses.
+fn url_host_port(u: &str) -> (String, Option<i64>) {
+    let (scheme, after) = match u.split_once("://") {
+        Some((s, a)) => (s, a),
+        None => ("", u),
+    };
+    let authority = after.split(['/', '?', '#']).next().unwrap_or("");
+    let default_port = match scheme {
+        "https" => Some(443),
+        "http" => Some(80),
+        _ => None,
+    };
+    // IPv6 literal: [::1]:443
+    if let Some(rest) = authority.strip_prefix('[') {
+        if let Some((host, tail)) = rest.split_once(']') {
+            let port = tail.strip_prefix(':').and_then(|p| p.parse::<i64>().ok()).or(default_port);
+            return (host.to_string(), port);
+        }
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit()) && !port.is_empty() => {
+            (host.to_string(), port.parse::<i64>().ok().or(default_port))
+        }
+        _ => (authority.to_string(), default_port),
+    }
+}
+
+fn parse_nuclei(argv: &[String], stdout: &str) -> Parsed {
+    let raw = arg_after(argv, "-u").or_else(|| argv.get(2).map(String::as_str)).unwrap_or_default();
+    let (host, port) = url_host_port(raw);
+    let mut facts = vec![];
+    for line in stdout.lines().filter(|l| nuclei_finding(l)) {
+        let Some((tid, severity)) = nuclei_tid_sev(line) else { continue };
+        let cve = is_cve(&tid).then(|| tid.clone());
+        let severity = if severity.is_empty() { "unknown".to_string() } else { severity };
+        facts.push(NewFact::Finding {
+            source: "nuclei".to_string(),
+            r#ref: tid.clone(),
+            name: tid,
+            cve,
+            severity,
+            port,
+            proto: Some("tcp".to_string()),
+            service: None,
+        });
+    }
+    let note = if facts.is_empty() {
+        "nuclei printed no findings".to_string()
+    } else {
+        format!("recognized {} nuclei finding(s) on {host}", facts.len())
+    };
+    Parsed { host, facts, note, secrets: vec![] }
+}
+
+/// Reads searchsploit's `-j` JSON (the `RESULTS_EXPLOIT` array) into one finding per exploit. The
+/// host is left empty here — searchsploit's command names no target — so the caller attaches each
+/// finding to the host the step fired against. `ref` is the EDB-ID (stable); `cve` is the first
+/// `CVE-...` in the entry's `Codes`, when it lists one.
+fn parse_searchsploit(stdout: &str) -> Parsed {
+    let mut facts = vec![];
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(stdout) {
+        if let Some(rows) = v.get("RESULTS_EXPLOIT").and_then(|r| r.as_array()) {
+            for row in rows {
+                let title = row.get("Title").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let path = row.get("Path").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let edb = row.get("EDB-ID").and_then(|x| x.as_str().map(str::to_string).or_else(|| x.as_i64().map(|n| n.to_string()))).unwrap_or_default();
+                let reference = if !edb.is_empty() { format!("EDB-{edb}") } else { path.to_string() };
+                if reference.is_empty() || title.is_empty() {
+                    continue;
+                }
+                let codes = row.get("Codes").and_then(|x| x.as_str()).unwrap_or("");
+                let cve = codes.split(';').map(str::trim).find(|c| is_cve(c)).map(str::to_string);
+                facts.push(NewFact::Finding {
+                    source: "searchsploit".to_string(),
+                    r#ref: reference,
+                    name: title.to_string(),
+                    cve,
+                    severity: "unknown".to_string(),
+                    port: None,
+                    proto: None,
+                    service: None,
+                });
+            }
+        }
+    }
+    let note = if facts.is_empty() {
+        "searchsploit found no exploits (or its JSON could not be read)".to_string()
+    } else {
+        format!("recognized {} exploit candidate(s)", facts.len())
+    };
+    Parsed { host: String::new(), facts, note, secrets: vec![] }
 }
 
 #[cfg(test)]

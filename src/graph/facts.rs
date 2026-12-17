@@ -45,6 +45,21 @@ pub struct AccessLevel {
     pub service: Option<String>,
 }
 
+/// A finding Amban (or wbird's own write-back) recorded: an exploit candidate from searchsploit,
+/// a nuclei scan hit, etc. Read as a graph node so the planner can chain off real results instead
+/// of only off hypotheticals.
+pub struct Finding {
+    pub target_id: i64,
+    pub source: String,
+    pub r#ref: String,
+    pub name: String,
+    pub cve: Option<String>,
+    pub severity: String,
+    pub port: Option<i64>,
+    pub proto: Option<String>,
+    pub service: Option<String>,
+}
+
 #[derive(Default)]
 pub struct FactSet {
     /// The engagement these facts were loaded from. `None` only for a legacy store that predates
@@ -54,6 +69,7 @@ pub struct FactSet {
     pub services: Vec<Service>,
     pub credentials: Vec<Credential>,
     pub access_levels: Vec<AccessLevel>,
+    pub findings: Vec<Finding>,
 }
 
 /// One row of Amban's `engagements` table, as listed by [`list_engagements`].
@@ -204,6 +220,18 @@ fn load_scoped(conn: &Connection, eng: i64) -> Result<FactSet, String> {
             e,
             map_access,
         )?,
+        findings: if table_exists(conn, "findings")? {
+            collect(
+                conn,
+                "SELECT f.target_id, f.source, f.ref, f.name, f.cve, f.severity, f.port, f.proto, f.service \
+                 FROM findings f JOIN targets t ON t.id = f.target_id \
+                 WHERE t.engagement_id = ?1 ORDER BY f.rowid",
+                e,
+                map_finding,
+            )?
+        } else {
+            vec![]
+        },
     })
 }
 
@@ -236,6 +264,16 @@ fn load_unscoped(conn: &Connection) -> Result<FactSet, String> {
             none,
             map_access,
         )?,
+        findings: if table_exists(conn, "findings")? {
+            collect(
+                conn,
+                "SELECT target_id, source, ref, name, cve, severity, port, proto, service FROM findings ORDER BY rowid",
+                none,
+                map_finding,
+            )?
+        } else {
+            vec![]
+        },
     })
 }
 
@@ -305,6 +343,20 @@ fn map_access(r: &rusqlite::Row) -> rusqlite::Result<AccessLevel> {
         port: r.get(3)?,
         proto: r.get(4)?,
         service: r.get(5)?,
+    })
+}
+
+fn map_finding(r: &rusqlite::Row) -> rusqlite::Result<Finding> {
+    Ok(Finding {
+        target_id: r.get(0)?,
+        source: r.get(1)?,
+        r#ref: r.get(2)?,
+        name: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+        cve: r.get(4)?,
+        severity: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+        port: r.get(6)?,
+        proto: r.get(7)?,
+        service: r.get(8)?,
     })
 }
 
