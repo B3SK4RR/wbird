@@ -120,9 +120,47 @@ pub fn default_params_for(g: &FactGraph, ability: &str, from: &str) -> AbilityPa
         "scarecrow_loader" => {
             params = params.with("loader", "dll").with("output_type", "dll");
         }
+        // Post-access: `from` is `hypothetical:access:<host>` for these three.
+        "impacket_secretsdump" => {
+            if let Some(h) = hypothetical_host(from) {
+                params = params.with("target", &h);
+            }
+            // username/password/hash are engagement-specific — stay blank.
+        }
+        "netexec_smb_auth_check" => {
+            if let Some(h) = hypothetical_host(from) {
+                params = params.with("target", &h);
+            }
+            // username/password are engagement-specific — stay blank.
+        }
+        "ligolo_agent_connect" => {
+            // ligolo-ng's own documented default listen/connect port.
+            params = params.with("proxy_port", "11601");
+            // proxy_host is the operator's own redirector IP, not a target fact — stays blank.
+        }
+        // `from` is `hypothetical:loot:<host>` for these two.
+        "hashcat_crack" => {
+            // hashcat's own build_command already falls back to this literal (NTLM) when absent;
+            // pre-filling it just makes the tool's real default visible in the GUI, same rationale
+            // as scarecrow above.
+            params = params.with("mode", "1000");
+            // hashfile/wordlist are engagement-specific — stay blank.
+        }
+        "bloodhound_rusthound_collect" => {
+            // A literal path default, same rationale as evilginx2's `./phishlets`.
+            params = params.with("outdir", "./bloodhound");
+            // domain/dc/username/password aren't fact-derivable from the store — stay blank.
+        }
         _ => {}
     }
     params
+}
+
+/// Host from a `hypothetical:<tier>:<host>` node id (the host may itself contain colons, e.g. IPv6).
+fn hypothetical_host(id: &str) -> Option<String> {
+    let rest = id.strip_prefix("hypothetical:")?;      // "<tier>:<host>"
+    let (_, host) = rest.split_once(':')?;             // split off the tier, keep the rest as host
+    if host.is_empty() { None } else { Some(host.to_string()) }
 }
 
 /// Splits a graph node id into `(host, port, proto)`. `service:<host>:<port>:<proto>` yields all
@@ -397,6 +435,76 @@ mod tests {
         assert_eq!(service_or_target_parts("target:10.10.11.5"), Some(("10.10.11.5".to_string(), None, None)));
         assert_eq!(service_or_target_parts("service:10.10.11.5:notaport:tcp"), None);
         assert_eq!(service_or_target_parts("hypothetical:foothold:10.10.11.5"), None);
+    }
+
+    #[test]
+    fn post_access_params_take_the_host_from_the_hypothetical_node_id() {
+        let g = fixture();
+        // Ordinary host.
+        let p = default_params_for(&g, "impacket_secretsdump", &format!("hypothetical:access:{HOST}"));
+        assert_eq!(p.get("target"), Some(HOST));
+        assert_eq!(p.get("password"), None);
+        assert_eq!(p.get("hash"), None);
+        assert_eq!(p.get("username"), None);
+
+        let p = default_params_for(&g, "netexec_smb_auth_check", &format!("hypothetical:access:{HOST}"));
+        assert_eq!(p.get("target"), Some(HOST));
+        assert_eq!(p.get("password"), None);
+        assert_eq!(p.get("username"), None);
+
+        // IPv6 host, including inside a hypothetical id, must survive the split intact.
+        let p = default_params_for(&g, "impacket_secretsdump", "hypothetical:access:fe80::1");
+        assert_eq!(p.get("target"), Some("fe80::1"));
+
+        let p = default_params_for(&g, "hashcat_crack", &format!("hypothetical:loot:{HOST}"));
+        assert_eq!(p.get("mode"), Some("1000"));
+        assert_eq!(p.get("hashfile"), None);
+        assert_eq!(p.get("wordlist"), None);
+
+        let p = default_params_for(&g, "bloodhound_rusthound_collect", &format!("hypothetical:loot:{HOST}"));
+        assert_eq!(p.get("outdir"), Some("./bloodhound"));
+        assert_eq!(p.get("domain"), None);
+        assert_eq!(p.get("dc"), None);
+        assert_eq!(p.get("username"), None);
+        assert_eq!(p.get("password"), None);
+
+        let p = default_params_for(&g, "ligolo_agent_connect", &format!("hypothetical:access:{HOST}"));
+        assert_eq!(p.get("proxy_port"), Some("11601"));
+        assert_eq!(p.get("proxy_host"), None);
+    }
+
+    #[test]
+    fn hypothetical_host_parses_tier_and_host_including_ipv6() {
+        assert_eq!(hypothetical_host("hypothetical:access:10.10.11.5"), Some("10.10.11.5".to_string()));
+        assert_eq!(hypothetical_host("hypothetical:loot:fe80::1"), Some("fe80::1".to_string()));
+        assert_eq!(hypothetical_host("hypothetical:escalation:10.10.11.5"), Some("10.10.11.5".to_string()));
+        assert_eq!(hypothetical_host("service:10.10.11.5:22:tcp"), None);
+        assert_eq!(hypothetical_host("target:10.10.11.5"), None);
+    }
+
+    /// A full target-to-escalation path exists and actually contains a credential-access step
+    /// (not just a direct pivot), and the direct ligolo pivot path also exists, proving both
+    /// routes from access into escalation are reachable.
+    #[test]
+    fn full_chain_reaches_escalation_with_a_credential_step_and_a_direct_pivot() {
+        let g = fixture();
+        let cands = generate_candidates(
+            &g,
+            &format!("target:{HOST}"),
+            &format!("hypothetical:escalation:{HOST}"),
+            &HashSet::new(),
+            5,
+            10_000,
+        );
+        assert!(!cands.is_empty(), "there must be at least one path to escalation");
+
+        let has_credential_step = cands.iter().any(|c| {
+            c.steps.iter().any(|s| s.ability == "impacket_secretsdump" || s.ability == "netexec_smb_auth_check")
+        });
+        assert!(has_credential_step, "at least one candidate must loot credentials on the way to escalation");
+
+        let has_direct_pivot = cands.iter().any(|c| c.steps.last().unwrap().ability == "ligolo_agent_connect");
+        assert!(has_direct_pivot, "a direct access-to-escalation pivot via ligolo must also exist");
     }
 
     #[test]

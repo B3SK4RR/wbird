@@ -110,6 +110,26 @@ mod tests {
         assert!(has_edge(&g, "service:10.10.11.5:22:tcp", foothold, "metasploit_exploit"));
     }
 
+    /// The 5 post-access backends wired in model.rs: secretsdump/netexec land on loot,
+    /// hashcat/bloodhound take loot into escalation, and ligolo pivots straight from access to
+    /// escalation without stopping at loot.
+    #[test]
+    fn post_access_edges_reach_loot_and_escalation() {
+        let g = FactGraph::from_facts(&fixture());
+        let access = "hypothetical:access:10.10.11.5";
+        let loot = "hypothetical:loot:10.10.11.5";
+        let escalation = "hypothetical:escalation:10.10.11.5";
+
+        assert!(g.node_index(loot).is_some(), "loot node must exist");
+        assert!(g.node_index(escalation).is_some(), "escalation node must exist");
+
+        assert!(has_edge(&g, access, loot, "impacket_secretsdump"));
+        assert!(has_edge(&g, access, loot, "netexec_smb_auth_check"));
+        assert!(has_edge(&g, loot, escalation, "hashcat_crack"));
+        assert!(has_edge(&g, loot, escalation, "bloodhound_rusthound_collect"));
+        assert!(has_edge(&g, access, escalation, "ligolo_agent_connect"));
+    }
+
     #[test]
     fn query_dsl_basic() {
         let g = FactGraph::from_facts(&fixture());

@@ -184,6 +184,18 @@ const HYPOTHETICAL_PAYLOAD_COST: f64 = 1.0;
 const HYPOTHETICAL_LOOKUP_COST: f64 = 0.3;
 /// An active but non-exploiting scan: more than a local lookup, less than a live exploit attempt.
 const HYPOTHETICAL_SCAN_COST: f64 = 0.8;
+/// Dumping secrets off a reachable host with stabilized access — used by `impacket_secretsdump`.
+const HYPOTHETICAL_LOOT_COST: f64 = 1.0;
+/// An authenticated SMB check against known/likely creds — cheaper than a full dump, used by
+/// `netexec_smb_auth_check`.
+const HYPOTHETICAL_VALIDATE_COST: f64 = 0.8;
+/// Offline, quiet, and cheap: cracking hashes already in hand never touches the target, used by
+/// `hashcat_crack`.
+const HYPOTHETICAL_CRACK_COST: f64 = 0.5;
+/// A directory-enumeration collection pass from a foothold — used by `bloodhound_rusthound_collect`.
+const HYPOTHETICAL_ENUM_COST: f64 = 0.8;
+/// Standing up a pivot tunnel from stabilized access — used by `ligolo_agent_connect`.
+const HYPOTHETICAL_PIVOT_COST: f64 = 1.2;
 
 fn hyp_edge(graph: &mut DiGraph<NodeData, EdgeData>, from: NodeIndex, to: NodeIndex, ability: &str, cost: f64) {
     // detection_risk/reversibility aren't stored on the edge — planner::dfs looks them up live
@@ -192,10 +204,12 @@ fn hyp_edge(graph: &mut DiGraph<NodeData, EdgeData>, from: NodeIndex, to: NodeIn
 }
 
 /// Proposes next-action edges a backend *could* take, that Amban hasn't recorded as a fact:
-/// phishing-based initial access from every target, and an exploit attempt from every open
-/// service, each landing on its own `Hypothetical` node so a COA candidate can chain through
-/// (or past) something nobody has proven yet — distinct from the fact-derived edges above,
-/// which only ever restate what Amban already observed.
+/// phishing-based initial access from every target, an exploit attempt from every open
+/// service, a payload-delivery step into stabilized access, and — new here — post-access
+/// credential loot and lateral-movement/escalation steps from that stabilized access. Each
+/// lands on its own `Hypothetical` node so a COA candidate can chain through (or past)
+/// something nobody has proven yet — distinct from the fact-derived edges above, which only
+/// ever restate what Amban already observed.
 fn add_hypothetical_edges(
     graph: &mut DiGraph<NodeData, EdgeData>,
     index: &mut HashMap<String, NodeIndex>,
@@ -230,6 +244,21 @@ fn add_hypothetical_edges(
         for ability in ["shellforge_mutate", "scarecrow_loader", "evilclippy_stomp"] {
             hyp_edge(graph, foothold_ix, access_ix, ability, HYPOTHETICAL_PAYLOAD_COST);
         }
+
+        // Tier 4: post-access. From stabilized access, a backend can dump credentials (loot) or
+        // pivot straight into lateral movement (escalation) without stopping for loot first.
+        let loot_id = format!("hypothetical:loot:{}", t.host);
+        let loot_ix = get_or_add(graph, index, loot_id, format!("possible credential loot from {}", t.host));
+        let escalation_id = format!("hypothetical:escalation:{}", t.host);
+        let escalation_ix =
+            get_or_add(graph, index, escalation_id, format!("possible escalation / lateral movement from {}", t.host));
+
+        hyp_edge(graph, access_ix, loot_ix, "impacket_secretsdump", HYPOTHETICAL_LOOT_COST);
+        hyp_edge(graph, access_ix, loot_ix, "netexec_smb_auth_check", HYPOTHETICAL_VALIDATE_COST);
+        hyp_edge(graph, loot_ix, escalation_ix, "hashcat_crack", HYPOTHETICAL_CRACK_COST);
+        hyp_edge(graph, loot_ix, escalation_ix, "bloodhound_rusthound_collect", HYPOTHETICAL_ENUM_COST);
+        // Direct pivot: ligolo doesn't need loot first, just a connect-back from stabilized access.
+        hyp_edge(graph, access_ix, escalation_ix, "ligolo_agent_connect", HYPOTHETICAL_PIVOT_COST);
     }
 
     // Tier 2: an exploit attempt against any open service, landing on the same shared foothold

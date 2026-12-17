@@ -83,11 +83,13 @@ pub fn default_objective(facts: &FactSet) -> (Option<String>, Option<String>) {
         // No real win recorded yet (no credential, no access-level fact) — common for a
         // recon-only hunt that only found open services, or found nothing at all. Rather than
         // leaving the operator with no objective and therefore no candidates whatsoever,
-        // fall back to the graph's own hypothetical "stabilized access" node for the first
-        // target. model::add_hypothetical_edges adds that node, and a phishing-based route
-        // into it, unconditionally for every target — even one with zero discovered services —
-        // so a path always exists and wbird has something real to propose.
-        .or_else(|| facts.targets.first().map(|t| format!("hypothetical:access:{}", t.host)));
+        // fall back to the graph's own deepest hypothetical node — "escalation / lateral
+        // movement" — for the first target. model::add_hypothetical_edges builds that node, and
+        // routes into it (through stabilized access, and on into post-access credential loot and
+        // lateral movement) unconditionally for every target — even one with zero discovered
+        // services — so a path always exists and wbird shows the full proposed kill-chain, not
+        // just the first foothold.
+        .or_else(|| facts.targets.first().map(|t| format!("hypothetical:escalation:{}", t.host)));
     (from, to)
 }
 
@@ -102,14 +104,15 @@ mod default_objective_tests {
     /// though the graph (see model::add_hypothetical_edges, exercised by
     /// graph::tests::bare_target_still_yields_real_backend_scored_candidates) can always chain
     /// from a bare target through a hypothetical route. default_objective must now fall back to
-    /// that same hypothetical access node so the operator gets real candidates, not emptiness.
+    /// the deepest hypothetical node — escalation — so the operator gets the full proposed
+    /// kill-chain, not just a foothold.
     #[test]
-    fn falls_back_to_hypothetical_access_when_no_creds_or_access_facts() {
+    fn falls_back_to_hypothetical_escalation_when_no_creds_or_access_facts() {
         let mut f = FactSet::default();
         f.targets.push(Target { id: 1, host: "10.10.11.99".into(), authorized_at: Some(1) });
         let (from, to) = default_objective(&f);
         assert_eq!(from, Some("target:10.10.11.99".to_string()));
-        assert_eq!(to, Some("hypothetical:access:10.10.11.99".to_string()));
+        assert_eq!(to, Some("hypothetical:escalation:10.10.11.99".to_string()));
     }
 
     /// A real access-level fact still wins outright — the fallback must never shadow an actual
