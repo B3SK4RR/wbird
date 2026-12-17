@@ -258,6 +258,20 @@ pub struct StepDto {
     pub choke: bool,
     /// Whether this step can be armed for live execution, and the reason when it cannot.
     pub fire: GateDto,
+    /// The required params this step is still missing, each explained in plain language, so the UI
+    /// never shows a bare "missing required param: x". Empty when the step is ready to fire.
+    pub needs: Vec<StepNeedDto>,
+}
+
+/// One required parameter a step is still missing, in plain language.
+#[derive(Serialize)]
+pub struct StepNeedDto {
+    /// The backend's own field name (what the editor edits), e.g. "username".
+    pub field: String,
+    /// What the field is, in a few plain words.
+    pub human: String,
+    /// Where the value comes from / how to get it.
+    pub hint: String,
 }
 
 #[derive(Serialize)]
@@ -576,6 +590,55 @@ fn facts_dto(facts: &FactSet) -> FactsDto {
 }
 
 /// Full explanation of one candidate, from the library's own `candidate_detail`.
+/// The required params a step is still missing, each explained in plain language. Found by asking
+/// the backend to build its command and reading back the field it reports missing, one at a time,
+/// until the command would build — so it stays correct as backends change, with no second list to
+/// maintain. A backend with no `missing required param:` convention simply yields no needs.
+fn needs_for(ability: &str, params: &wbird::backends::AbilityParams) -> Vec<StepNeedDto> {
+    let Some(backend) = wbird::backends::find(ability) else {
+        return vec![];
+    };
+    let mut probe = params.clone();
+    let mut needs = vec![];
+    for _ in 0..16 {
+        match backend.build_command(&probe) {
+            Ok(_) => break,
+            Err(e) => {
+                let Some(field) = e.strip_prefix("missing required param: ") else { break };
+                let field = field.trim().to_string();
+                if field.is_empty() || needs.iter().any(|n: &StepNeedDto| n.field == field) {
+                    break;
+                }
+                let (human, hint) = explain_need(ability, &field);
+                probe = probe.with(&field, "__probe__");
+                needs.push(StepNeedDto { field, human, hint });
+            }
+        }
+    }
+    needs
+}
+
+/// Plain-language "(what it is, where it comes from)" for a missing param. Keyed on the field name,
+/// with a couple of backend-specific overrides. The fallback still names the field, never a bare id.
+fn explain_need(ability: &str, field: &str) -> (String, String) {
+    let (human, hint) = match field {
+        "username" => ("the account to log in as", "a username a cred-check or dump turned up — none on file yet, so run one first or type one"),
+        "password" => ("that account's password", "from a crack or dump; type it if you already have it"),
+        "hash" => ("that account's NTLM hash", "from a secretsdump step; paste the hash or crack it first"),
+        "hashfile" => ("a file of hashes to crack", "the file a dump wrote (e.g. ntds.dump)"),
+        "wordlist" => ("a wordlist to crack against", "a path like /usr/share/wordlists/rockyou.txt"),
+        "module" => ("the Metasploit module to run", "pick one matching an exploit candidate found for this service (searchsploit/nuclei)"),
+        "input_vba" | "input_shellcode" | "input" => ("the payload file to work on", "your own generated payload (.vba / .bin), not a target fact"),
+        "proxy_host" => ("your redirector / attacker IP for the tunnel", "your own host, not a target"),
+        "query" => ("the product to search exploits for", "normally auto-filled from the service — type it if the service wasn't fingerprinted"),
+        "target" | "rhosts" | "rhost" => ("the target host", "normally auto-filled from the step's host"),
+        "domain" => ("the Active Directory domain", "from AD recon, e.g. corp.local"),
+        "dc" | "dc_ip" => ("the domain controller", "the DC's host or IP from recon"),
+        _ => return (format!("a value for \"{field}\""), format!("{ability} needs this before it can run; set it in the knobs")),
+    };
+    (human.to_string(), hint.to_string())
+}
+
 pub fn candidate_detail_dto(view: &Loaded, index: usize) -> Result<CandidateDetailDto, String> {
     let masker = IdMasker::new(&view.facts);
     let front = pareto_front(&view.app.candidates);
@@ -615,6 +678,7 @@ pub fn candidate_detail_dto(view: &Loaded, index: usize) -> Result<CandidateDeta
                 rationale: s.rationale.clone(),
                 choke: is_choke,
                 fire: fire::evaluate(view, index, s.index, false).dto,
+                needs: needs_for(&s.ability, &s.params),
             }
         })
         .collect();
@@ -1139,5 +1203,33 @@ mod tests {
         assert_eq!(cap_from_ipc(None), DEFAULT_MAX_CANDIDATES);
         assert_eq!(cap_from_ipc(Some(0)), usize::MAX);
         assert_eq!(cap_from_ipc(Some(25)), 25);
+    }
+
+    #[test]
+    fn needs_explains_each_missing_param_in_plain_language() {
+        use wbird::backends::AbilityParams;
+        // netexec has target + username + password; supply only the target.
+        let p = AbilityParams::new().with("target", "10.10.11.5");
+        let needs = needs_for("netexec_smb_auth_check", &p);
+        let fields: Vec<&str> = needs.iter().map(|n| n.field.as_str()).collect();
+        assert!(fields.contains(&"username") && fields.contains(&"password"), "both still-missing params are reported: {fields:?}");
+        assert!(!fields.contains(&"target"), "a param already set is not a need");
+        for n in &needs {
+            assert!(!n.human.is_empty() && !n.hint.is_empty(), "each need is explained, not a bare id");
+            assert!(!n.human.contains("missing required param"), "no raw backend error leaks into the human text");
+        }
+    }
+
+    #[test]
+    fn a_fully_specified_step_reports_no_needs() {
+        use wbird::backends::AbilityParams;
+        let p = AbilityParams::new().with("query", "nginx 1.4.0");
+        assert!(needs_for("searchsploit_lookup", &p).is_empty(), "searchsploit with a query is ready");
+    }
+
+    #[test]
+    fn an_unknown_field_still_gets_a_plain_explanation_not_a_bare_id() {
+        let (human, hint) = explain_need("some_tool", "weird_field");
+        assert!(human.contains("weird_field") && !hint.is_empty());
     }
 }
