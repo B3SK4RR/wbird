@@ -114,3 +114,24 @@ fn engagement_flag_is_rejected_on_a_legacy_store() {
     assert_eq!(o.status.code(), Some(1));
     assert!(stderr(&o).contains("pre-engagement"), "{}", stderr(&o));
 }
+
+#[test]
+fn export_bloodhound_writes_opengraph_and_custom_nodes_files() {
+    let db = ScratchDb::new("bh-export");
+    let conn = create_contract_store(&db.path);
+    add_engagement(&conn, 1, "bh", 10);
+    seed_bare_two_service_target(&conn, 1, "10.10.11.77");
+    drop(conn);
+    let out = std::env::temp_dir().join(format!("wbird-bh-{}.json", std::process::id()));
+    let o = wbird(&["--export-bloodhound", out.to_str().unwrap(), "--db", db.path_str()]);
+    assert!(o.status.success(), "stderr: {}", stderr(&o));
+    assert!(stdout(&o).contains("nodes"), "{}", stdout(&o));
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(v["metadata"]["source_kind"], "Wbird");
+    assert!(v["graph"]["nodes"].as_array().unwrap().len() > 2);
+    let cn = out.with_extension("custom-nodes.json");
+    let c: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&cn).unwrap()).unwrap();
+    assert!(c["custom_types"]["WbirdHost"].is_object());
+    let _ = std::fs::remove_file(&out);
+    let _ = std::fs::remove_file(&cn);
+}
