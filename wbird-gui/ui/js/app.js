@@ -29,11 +29,11 @@ import { telemetry } from "./telemetry.js";
 
 const TABS = ["candidates", "chain", "facts", "dispatch", "engagements"];
 const TAB_LABEL = {
-  candidates: "Candidates",
-  chain: "Chain",
-  facts: "Facts",
-  dispatch: "Dispatch Log",
-  engagements: "Engagements",
+  candidates: "Ways in",
+  chain: "The route",
+  facts: "Dossier",
+  dispatch: "Fire log",
+  engagements: "Hunts",
 };
 
 export const state = {
@@ -327,7 +327,7 @@ function renderChrome() {
   $("#countCandidates").textContent = candidateCount;
   $("#countDispatch").textContent = state.log.length;
   $("#countEngagements").textContent = b?.engagements.length ?? 0;
-  $("#appVersion").textContent = b ? `v${b.app_version}` : "attack-path planner";
+  $("#appVersion").textContent = b ? `v${b.app_version}` : "plan the hunt before the first wingbeat";
 
   const chip = $("#engagementChipText");
   chip.textContent = chipText();
@@ -352,7 +352,7 @@ function renderChrome() {
   }
 
   $("#statusNote").textContent = session
-    ? `${plural(candidateCount, "candidate")} · ${paretoCount} on the Pareto front`
+    ? `${candidateCount} full plans · ${paretoCount} the creed likes`
     : "";
 
   $("#aboutVersion").textContent = b ? `v${b.app_version}` : "-";
@@ -1350,7 +1350,7 @@ function mountLatencyChart() {
       axes: [{ show: false }, { show: false }],
       scales: { x: { time: false }, y: { range: (_u, _min, max) => [0, Math.max(4, max * 1.2)] } },
       padding: [3, 0, 3, 0],
-      series: [{}, { stroke: "#39e6c2", width: 1.4, fill: "rgba(57, 230, 194, 0.14)", points: { show: false } }],
+      series: [{}, { stroke: "#d7af5f", width: 1.4, fill: "rgba(215, 175, 95, 0.14)", points: { show: false } }],
     },
     [[0], [0]],
     host,
