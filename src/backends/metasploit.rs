@@ -5,6 +5,7 @@ pub struct Metasploit;
 impl Ability for Metasploit {
     fn id(&self) -> &'static str { "metasploit_exploit" }
     fn name(&self) -> &'static str { "Metasploit" }
+    fn category(&self) -> &'static str { "exploit" }
 
     /// msfmcpd (the Metasploit MCP daemon) gates exploitation behind
     /// enable_dangerous_actions=true by default; this adapter mirrors that gate rather than

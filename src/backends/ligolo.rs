@@ -5,6 +5,7 @@ pub struct LigoloAgent;
 impl Ability for LigoloAgent {
     fn id(&self) -> &'static str { "ligolo_agent_connect" }
     fn name(&self) -> &'static str { "Ligolo-ng agent" }
+    fn category(&self) -> &'static str { "lateral-movement" }
 
     fn build_command(&self, params: &AbilityParams) -> Result<String, String> {
         let proxy_host = params.get("proxy_host").ok_or("missing required param: proxy_host")?;

@@ -58,6 +58,10 @@ pub trait Ability {
     fn id(&self) -> &'static str;
     /// Human-readable name for the TUI.
     fn name(&self) -> &'static str;
+    /// Coarse category for grouping/filtering in the GUI - not used by risk scoring or the planner
+    /// itself, purely descriptive. One of: "phishing", "exploit", "vuln-scan", "credential-access",
+    /// "lateral-movement", "payload-delivery", "reporting".
+    fn category(&self) -> &'static str;
     /// Builds the real command line for this backend from the given parameters. Err(String)
     /// names the missing/invalid parameter — never silently default a required one.
     fn build_command(&self, params: &AbilityParams) -> Result<String, String>;
@@ -108,6 +112,25 @@ mod registry_tests {
             let id = backend.id();
             let found = find(id).unwrap_or_else(|| panic!("registry entry '{id}' doesn't resolve via find()"));
             assert_eq!(found.id(), id);
+        }
+    }
+
+    #[test]
+    fn every_backend_declares_a_known_category() {
+        const CATEGORIES: [&str; 7] = [
+            "phishing",
+            "exploit",
+            "vuln-scan",
+            "credential-access",
+            "lateral-movement",
+            "payload-delivery",
+            "reporting",
+        ];
+        let backends = registry();
+        assert_eq!(backends.len(), 16, "the test is meant to cover every registered backend");
+        for backend in backends {
+            let c = backend.category();
+            assert!(CATEGORIES.contains(&c), "{} has unknown category '{c}'", backend.id());
         }
     }
 

@@ -1,5 +1,5 @@
 //! Configurable candidate cap: the old hardcoded k=10 truncated real results. These tests seed a
-//! store whose correct candidate count is known in advance (18), then check that the cap, not a
+//! store whose correct candidate count is known in advance (27), then check that the cap, not a
 //! literal, decides how many come back.
 
 mod support;
@@ -10,8 +10,9 @@ use wbird::{candidate_detail, generate_candidates, open_session, step_detail, Ri
 const HOST: &str = "10.10.11.77";
 
 /// One engagement with one bare target and two open services. Its default route from the target
-/// to the hypothetical access node has 18 simple paths of at most 3 edges:
-/// 4 phishing x 3 payload (12), plus 2 services x 1 exploit x 3 payload (6).
+/// to the hypothetical access node has 27 simple paths of at most 3 edges:
+/// 4 phishing x 3 payload (12), plus 5 service-exploit routes x 3 payload (15). The 5 are ssh
+/// (metasploit, searchsploit) and http (metasploit, searchsploit, nuclei).
 fn bare_two_service_store(db: &ScratchDb) {
     let conn = create_contract_store(&db.path);
     add_engagement(&conn, 1, "bare", 10);
@@ -27,7 +28,7 @@ fn ten_is_no_longer_the_ceiling() {
     assert_eq!(capped.candidates.len(), 10, "a cap of 10 must still truncate to 10");
 
     let raised = open_session(db.path_str(), &SessionOptions { max_candidates: 50, ..Default::default() }).unwrap();
-    assert_eq!(raised.candidates.len(), 18, "raising the cap must return every candidate that exists (>10)");
+    assert_eq!(raised.candidates.len(), 27, "raising the cap must return every candidate that exists (>10)");
     assert!(raised.candidates.len() > 10);
 }
 
@@ -36,7 +37,7 @@ fn an_uncapped_run_returns_every_candidate() {
     let db = ScratchDb::new("cap-all");
     bare_two_service_store(&db);
     let all = open_session(db.path_str(), &SessionOptions { max_candidates: usize::MAX, ..Default::default() }).unwrap();
-    assert_eq!(all.candidates.len(), 18);
+    assert_eq!(all.candidates.len(), 27);
 }
 
 #[test]
@@ -60,7 +61,7 @@ fn generate_candidates_takes_k_as_its_result_cap() {
     let to = s.to.clone().unwrap();
     let none = std::collections::HashSet::new();
     assert_eq!(generate_candidates(&s.graph, &from, &to, &none, 5, 10).len(), 10);
-    assert_eq!(generate_candidates(&s.graph, &from, &to, &none, 5, 100).len(), 18);
+    assert_eq!(generate_candidates(&s.graph, &from, &to, &none, 5, 100).len(), 27);
 }
 
 #[test]
@@ -129,11 +130,11 @@ fn a_loaded_session_feeds_the_tui_renderer() {
     let db = ScratchDb::new("tui-render");
     bare_two_service_store(&db);
     let s = open_session(db.path_str(), &SessionOptions::default()).unwrap();
-    assert_eq!(s.candidates.len(), 18, "default cap of 50 must keep all 18");
+    assert_eq!(s.candidates.len(), 27, "default cap of 50 must keep all 27");
 
     let app = App::new(s.candidates);
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
     terminal.draw(|f| draw(f, &app, &UiState::default(), &Theme::dark())).unwrap();
     let rendered: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
-    assert!(rendered.contains("candidates  1/18"), "title must show the engagement's real count");
+    assert!(rendered.contains("candidates  1/27"), "title must show the engagement's real count");
 }

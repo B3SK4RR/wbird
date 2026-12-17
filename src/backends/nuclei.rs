@@ -5,6 +5,7 @@ pub struct Nuclei;
 impl Ability for Nuclei {
     fn id(&self) -> &'static str { "nuclei_scan" }
     fn name(&self) -> &'static str { "nuclei" }
+    fn category(&self) -> &'static str { "vuln-scan" }
 
     fn build_command(&self, params: &AbilityParams) -> Result<String, String> {
         let target = params.get("target").ok_or("missing required param: target")?;

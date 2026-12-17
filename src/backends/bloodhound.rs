@@ -5,6 +5,7 @@ pub struct BloodHoundCollect;
 impl Ability for BloodHoundCollect {
     fn id(&self) -> &'static str { "bloodhound_rusthound_collect" }
     fn name(&self) -> &'static str { "BloodHound (rusthound)" }
+    fn category(&self) -> &'static str { "lateral-movement" }
 
     fn build_command(&self, params: &AbilityParams) -> Result<String, String> {
         let domain = params.get("domain").ok_or("missing required param: domain")?;

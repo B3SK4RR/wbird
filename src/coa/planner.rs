@@ -2,6 +2,7 @@ use std::collections::{HashSet};
 use petgraph::graph::NodeIndex;
 use petgraph::visit::EdgeRef;
 
+use crate::backends::AbilityParams;
 use crate::graph::model::FactGraph;
 use crate::coa::candidate::{Operation, OperationStep};
 use crate::coa::risk_table::edge_risk;
@@ -69,12 +70,80 @@ fn dfs(
             detection_risk,
             reversibility,
             blast_radius,
-            params: crate::backends::AbilityParams::new(),
+            params: default_params_for(g, &edge.weight().ability, &from_data.id),
         });
         dfs(search, next, depth_left - 1, visited, path, results);
         path.pop();
     }
     visited.remove(&current);
+}
+
+/// Real default parameters for one step, read from what the graph already knows about the node the
+/// step starts from. A field is filled only when its value is fact-derivable (a host, a product and
+/// version) or is the backend's own documented literal default. Anything engagement-specific (a
+/// credential, a module choice, a phishing campaign name) stays absent, and so does every safety
+/// gate such as `enable_dangerous_actions`: the operator supplies those. A field that cannot be
+/// derived cleanly is left out, so the backend's existing "missing required param" error still names it.
+pub fn default_params_for(g: &FactGraph, ability: &str, from: &str) -> AbilityParams {
+    let mut params = AbilityParams::new();
+    match ability {
+        "metasploit_exploit" => {
+            if let Some((host, _, _)) = service_or_target_parts(from) {
+                params = params.with("rhosts", &host);
+            }
+        }
+        "searchsploit_lookup" => {
+            if let Some(fp) = g.service_fingerprints.get(from) {
+                // Prefer the real product and version Amban recorded; fall back to the service name.
+                let known: Vec<&str> = [fp.product.trim(), fp.version.trim()]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let query = if known.is_empty() { fp.canon.trim().to_string() } else { known.join(" ") };
+                if !query.is_empty() {
+                    params = params.with("query", &query);
+                }
+            }
+        }
+        "nuclei_scan" => {
+            if let (Some((host, Some(port), _)), Some(fp)) = (service_or_target_parts(from), g.service_fingerprints.get(from)) {
+                let scheme = if fp.canon.to_lowercase().contains("https") { "https" } else { "http" };
+                params = params.with("target", &format!("{scheme}://{host}:{port}"));
+            }
+        }
+        // evilginx2's own documented layout: these are placeholders the operator can override.
+        "evilginx2_launch" => {
+            params = params.with("phishlets_dir", "./phishlets").with("config_dir", "./config");
+        }
+        // ScareCrow's own build_command already falls back to these literals when they are absent;
+        // pre-filling them just makes the tool's real defaults visible in the GUI.
+        "scarecrow_loader" => {
+            params = params.with("loader", "dll").with("output_type", "dll");
+        }
+        _ => {}
+    }
+    params
+}
+
+/// Splits a graph node id into `(host, port, proto)`. `service:<host>:<port>:<proto>` yields all
+/// three; `target:<host>` yields the host alone (port and proto are `None`). Splitting from the
+/// right keeps an IPv6 host, which itself contains colons, intact.
+fn service_or_target_parts(id: &str) -> Option<(String, Option<i64>, Option<String>)> {
+    if let Some(rest) = id.strip_prefix("service:") {
+        let mut parts = rest.rsplitn(3, ':');
+        let proto = parts.next()?;
+        let port: i64 = parts.next()?.parse().ok()?;
+        let host = parts.next()?;
+        if host.is_empty() {
+            return None;
+        }
+        return Some((host.to_string(), Some(port), Some(proto.to_string())));
+    }
+    let host = id.strip_prefix("target:")?;
+    if host.is_empty() {
+        return None;
+    }
+    Some((host.to_string(), None, None))
 }
 
 /// Keeps only non-dominated candidates: drops any Operation where another has total_cost <=,
@@ -143,6 +212,9 @@ pub struct StepDetail {
     pub risk_source: RiskSource,
     /// Operator-editable fields the backend declares, empty for a generic-bucket edge.
     pub editable_fields: Vec<&'static str>,
+    /// Coarse backend category ("phishing", "vuln-scan", ...) for GUI grouping, `None` for a
+    /// generic-bucket edge. Descriptive only: risk scoring and the planner never read it.
+    pub category: Option<&'static str>,
     pub cost: f64,
     pub detection_risk: f64,
     pub reversibility: f64,
@@ -184,9 +256,9 @@ pub fn candidate_detail(g: &FactGraph, candidate: &Operation) -> CandidateDetail
 pub fn step_detail(g: &FactGraph, candidate: &Operation, index: usize) -> Option<StepDetail> {
     let step = candidate.steps.get(index)?;
     let backend = crate::backends::find(&step.ability);
-    let (risk_source, backend_name, editable_fields) = match &backend {
-        Some(b) => (RiskSource::Backend, Some(b.name()), b.editable_fields().to_vec()),
-        None => (RiskSource::GenericBucket, None, vec![]),
+    let (risk_source, backend_name, editable_fields, category) = match &backend {
+        Some(b) => (RiskSource::Backend, Some(b.name()), b.editable_fields().to_vec(), Some(b.category())),
+        None => (RiskSource::GenericBucket, None, vec![], None),
     };
     let from_derivation = derivation(g, &step.from);
     let to_derivation = derivation(g, &step.to);
@@ -212,6 +284,7 @@ pub fn step_detail(g: &FactGraph, candidate: &Operation, index: usize) -> Option
         backend_name,
         risk_source,
         editable_fields,
+        category,
         cost: step.cost,
         detection_risk: step.detection_risk,
         reversibility: step.reversibility,
@@ -221,4 +294,118 @@ pub fn step_detail(g: &FactGraph, candidate: &Operation, index: usize) -> Option
         params: step.params.clone(),
         rationale,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backends::Ability;
+    use crate::graph::facts::{FactSet, Service, Target};
+    use std::collections::HashSet;
+
+    const HOST: &str = "10.10.11.5";
+
+    fn fixture() -> FactGraph {
+        let mut f = FactSet::default();
+        f.targets.push(Target { id: 1, host: HOST.into(), authorized_at: Some(1) });
+        f.services.push(Service { target_id: 1, port: 22, proto: "tcp".into(), canon: "ssh".into(), product: "OpenSSH".into(), version: "8.2".into() });
+        f.services.push(Service { target_id: 1, port: 443, proto: "tcp".into(), canon: "https".into(), product: String::new(), version: String::new() });
+        FactGraph::from_facts(&f)
+    }
+
+    /// The candidate whose final step is `ability` leaving `from`, so its params are the ones under test.
+    fn last_step_params(g: &FactGraph, ability: &str, from: &str) -> AbilityParams {
+        let cands = generate_candidates(
+            g,
+            &format!("target:{HOST}"),
+            &format!("hypothetical:foothold:{HOST}"),
+            &HashSet::new(),
+            5,
+            100,
+        );
+        cands
+            .iter()
+            .map(|c| c.steps.last().unwrap())
+            .find(|s| s.ability == ability && s.from == from)
+            .unwrap_or_else(|| panic!("no candidate ends with {ability} from {from}"))
+            .params
+            .clone()
+    }
+
+    #[test]
+    fn metasploit_gets_the_real_host_but_not_the_dangerous_gate() {
+        let g = fixture();
+        let p = last_step_params(&g, "metasploit_exploit", "service:10.10.11.5:22:tcp");
+        assert_eq!(p.get("rhosts"), Some(HOST));
+        assert_eq!(p.get("enable_dangerous_actions"), None, "a safety gate must never be pre-filled");
+        assert_eq!(p.get("module"), None, "the exploit module is an operator choice, not a fact");
+        // The backend still refuses to run without an operator-supplied gate (module supplied here
+        // so the check reaches the gate rather than the earlier missing-module error).
+        let with_module = p.clone().with("module", "exploit/windows/smb/ms17_010_eternalblue");
+        let err = crate::backends::metasploit::Metasploit.build_command(&with_module).unwrap_err();
+        assert!(err.contains("enable_dangerous_actions=true"), "{err}");
+    }
+
+    #[test]
+    fn searchsploit_query_uses_product_and_version_then_falls_back_to_canon() {
+        let g = fixture();
+        let known = last_step_params(&g, "searchsploit_lookup", "service:10.10.11.5:22:tcp");
+        assert_eq!(known.get("query"), Some("OpenSSH 8.2"));
+        // No product or version recorded: the service name stands in.
+        let bare = last_step_params(&g, "searchsploit_lookup", "service:10.10.11.5:443:tcp");
+        assert_eq!(bare.get("query"), Some("https"));
+    }
+
+    #[test]
+    fn nuclei_target_scheme_follows_the_service_canon() {
+        let g = fixture();
+        let p = last_step_params(&g, "nuclei_scan", "service:10.10.11.5:443:tcp");
+        assert_eq!(p.get("target"), Some("https://10.10.11.5:443"));
+
+        let mut f = FactSet::default();
+        f.targets.push(Target { id: 1, host: HOST.into(), authorized_at: Some(1) });
+        f.services.push(Service { target_id: 1, port: 80, proto: "tcp".into(), canon: "http".into(), product: String::new(), version: String::new() });
+        let plain = FactGraph::from_facts(&f);
+        let p = last_step_params(&plain, "nuclei_scan", "service:10.10.11.5:80:tcp");
+        assert_eq!(p.get("target"), Some("http://10.10.11.5:80"));
+    }
+
+    #[test]
+    fn literal_defaults_for_evilginx2_and_scarecrow() {
+        let g = fixture();
+        let ev = default_params_for(&g, "evilginx2_launch", &format!("target:{HOST}"));
+        assert_eq!(ev.get("phishlets_dir"), Some("./phishlets"));
+        assert_eq!(ev.get("config_dir"), Some("./config"));
+        let sc = default_params_for(&g, "scarecrow_loader", "hypothetical:foothold:10.10.11.5");
+        assert_eq!(sc.get("loader"), Some("dll"));
+        assert_eq!(sc.get("output_type"), Some("dll"));
+        assert_eq!(sc.get("input_shellcode"), None, "a payload is engagement-specific");
+    }
+
+    #[test]
+    fn engagement_specific_phishing_params_stay_blank() {
+        let g = fixture();
+        for ability in ["set_spearphish", "gophish_launch_campaign", "phishery_inject", "shellforge_mutate", "evilclippy_stomp"] {
+            let p = default_params_for(&g, ability, &format!("target:{HOST}"));
+            assert_eq!(p, AbilityParams::new(), "{ability} must not invent a default");
+        }
+    }
+
+    #[test]
+    fn node_ids_split_from_the_right_so_ipv6_hosts_survive() {
+        assert_eq!(service_or_target_parts("service:fe80::1:443:tcp"), Some(("fe80::1".to_string(), Some(443), Some("tcp".to_string()))));
+        assert_eq!(service_or_target_parts("target:10.10.11.5"), Some(("10.10.11.5".to_string(), None, None)));
+        assert_eq!(service_or_target_parts("service:10.10.11.5:notaport:tcp"), None);
+        assert_eq!(service_or_target_parts("hypothetical:foothold:10.10.11.5"), None);
+    }
+
+    #[test]
+    fn step_detail_carries_the_backend_category() {
+        let g = fixture();
+        let cands = generate_candidates(&g, &format!("target:{HOST}"), &format!("hypothetical:foothold:{HOST}"), &HashSet::new(), 5, 100);
+        let phish = cands.iter().find(|c| c.steps[0].ability == "evilginx2_launch").unwrap();
+        assert_eq!(step_detail(&g, phish, 0).unwrap().category, Some("phishing"));
+        let observed = cands.iter().find(|c| c.steps[0].ability == "has_service").unwrap();
+        assert_eq!(step_detail(&g, observed, 0).unwrap().category, None, "an observed-fact edge has no backend category");
+    }
 }

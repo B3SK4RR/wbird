@@ -68,6 +68,48 @@ mod tests {
         assert!((evilginx2.min_reversibility - 1.0).abs() < 1e-9);
     }
 
+    fn has_edge(g: &FactGraph, from: &str, to: &str, ability: &str) -> bool {
+        use petgraph::visit::EdgeRef;
+        let f = g.node_index(from).expect("from node exists");
+        let t = g.node_index(to).expect("to node exists");
+        g.graph.edges(f).any(|e| e.target() == t && e.weight().ability == ability)
+    }
+
+    #[test]
+    fn foothold_label_no_longer_claims_phishing() {
+        let g = FactGraph::from_facts(&fixture());
+        let ix = g.node_index("hypothetical:foothold:10.10.11.5").expect("foothold node exists");
+        let label = &g.graph[ix].label;
+        assert!(!label.contains("via phishing"), "shared foothold label still says phishing: {label}");
+        assert_eq!(label, "possible foothold on 10.10.11.5");
+    }
+
+    /// searchsploit is offline and always cheap, so every open service gets one, product/version
+    /// known or not. nuclei is a web scanner, so only a service whose canon mentions http gets one.
+    #[test]
+    fn new_cve_and_scan_edges_follow_the_service_facts() {
+        let mut f = fixture();
+        // A second open service with no product/version and an http canon.
+        f.services.push(Service { target_id: 1, port: 80, proto: "tcp".into(), canon: "http".into(), product: String::new(), version: String::new() });
+        f.services.push(Service { target_id: 1, port: 443, proto: "tcp".into(), canon: "https".into(), product: String::new(), version: String::new() });
+        let g = FactGraph::from_facts(&f);
+        let foothold = "hypothetical:foothold:10.10.11.5";
+
+        // ssh has a product and version recorded: it gets searchsploit, and no nuclei (not web).
+        assert!(has_edge(&g, "service:10.10.11.5:22:tcp", foothold, "searchsploit_lookup"));
+        assert!(!has_edge(&g, "service:10.10.11.5:22:tcp", foothold, "nuclei_scan"));
+
+        // http with no product/version still gets searchsploit (fallback query is the service name) and nuclei.
+        assert!(has_edge(&g, "service:10.10.11.5:80:tcp", foothold, "searchsploit_lookup"));
+        assert!(has_edge(&g, "service:10.10.11.5:80:tcp", foothold, "nuclei_scan"));
+
+        // https contains "http" too, so it is also a nuclei target.
+        assert!(has_edge(&g, "service:10.10.11.5:443:tcp", foothold, "nuclei_scan"));
+
+        // The existing exploit edge is still there beside the new ones.
+        assert!(has_edge(&g, "service:10.10.11.5:22:tcp", foothold, "metasploit_exploit"));
+    }
+
     #[test]
     fn query_dsl_basic() {
         let g = FactGraph::from_facts(&fixture());
