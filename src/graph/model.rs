@@ -10,6 +10,10 @@ pub enum NodeKind {
     Service,
     Credential,
     Access,
+    /// A real result Amban (or wbird's write-back) recorded: an exploit candidate from
+    /// searchsploit, a nuclei scan hit, etc. Distinct from `Hypothetical` — this is something a
+    /// run actually turned up, so the planner can chain off it instead of off a guess.
+    Finding,
     /// Not an observed Amban fact — a node the graph is proposing: "a backend could get you
     /// here, nothing proves it yet." Lets COA generation chain through things Amban hasn't
     /// discovered, not just facts it already has.
@@ -160,6 +164,30 @@ impl FactGraph {
                         },
                     );
                 }
+            }
+        }
+
+        // Finding nodes — real scan hits / exploit candidates a run turned up, attached to the
+        // service they were seen on (or the target when no service matches). Distinct from the
+        // hypothetical edges below: these restate what a fired tool actually recognized.
+        for f in &facts.findings {
+            let Some(host) = hosts.get(&f.target_id) else { continue };
+            let t_ix = index[&format!("target:{}", host)];
+            let id = format!("finding:{}:{}:{}", host, f.source, f.r#ref);
+            let label = match &f.cve {
+                Some(cve) if !cve.is_empty() => format!("{} [{}]", f.name, cve),
+                _ => f.name.clone(),
+            };
+            let f_ix = add_node(&mut graph, &mut index, id, NodeKind::Finding, label);
+            let mut attached = false;
+            if let (Some(port), Some(proto)) = (f.port, f.proto.as_deref()) {
+                if let Some(svc_ix) = service_index(facts, &index, host, f.target_id, port, proto) {
+                    graph.add_edge(svc_ix, f_ix, EdgeData { ability: "has_finding".to_string(), cost: 0.0 });
+                    attached = true;
+                }
+            }
+            if !attached {
+                graph.add_edge(t_ix, f_ix, EdgeData { ability: "has_finding".to_string(), cost: 0.0 });
             }
         }
 

@@ -626,6 +626,12 @@ dialog.about[open] { animation: rise 260ms var(--ease) both; }
 .fire.dry { flex-direction: row; align-items: center; flex-wrap: wrap; border-style: dashed; background: transparent; font-size: 12px; }
 .fire.ready { flex-direction: row; align-items: center; flex-wrap: wrap; background: transparent; border-style: dashed; }
 .fire.ready .faint { font-size: 11.5px; }
+.fire.dry.needs { flex-direction: column; align-items: stretch; gap: 7px; }
+.needs-list { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.needs-list li { display: flex; flex-direction: column; gap: 1px; padding: 6px 9px; border-left: 2px solid var(--gold, #d7af5f); background: rgba(215,175,95,0.06); border-radius: 0 4px 4px 0; font-size: 12px; }
+.needs-list b { font-weight: 600; }
+.need-field { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-3); }
+.need-hint { color: var(--text-3); font-size: 11px; margin-top: 1px; }
 .stream { display: flex; flex-direction: column; gap: 5px; }
 .tabular { font-variant-numeric: tabular-nums; }
 .log-cmd { margin: 8px 0 0; padding: 8px 10px; border-radius: 7px; background: #03060a; border: 1px solid var(--line); font-family: var(--font-mono); font-size: 11px; color: var(--text-2); white-space: pre-wrap; word-break: break-all; }

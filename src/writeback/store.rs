@@ -86,6 +86,19 @@ pub fn record_facts(
                 .map_err(|e| format!("access write failed: {e}"))?;
                 described.push(format!("access {level} for {principal} on {host}"));
             }
+            NewFact::Finding { source, r#ref, name, cve, severity, port, proto, service } => {
+                tx.execute(
+                    "INSERT INTO findings(target_id,source,ref,name,cve,severity,port,proto,service,source_rule,evidence,last_seen)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+                     ON CONFLICT(target_id,source,ref) DO UPDATE SET name=?4,cve=?5,severity=?6,port=?7,proto=?8,service=?9,source_rule=?10,evidence=?11,last_seen=?12",
+                    params![target_id, source, r#ref, name, cve, severity, port, proto, service, source_rule, evidence, now_secs],
+                )
+                .map_err(|e| format!("finding write failed: {e}"))?;
+                described.push(match cve {
+                    Some(c) if !c.is_empty() => format!("finding {name} [{c}] ({source}) on {host}"),
+                    _ => format!("finding {name} ({source}) on {host}"),
+                });
+            }
         }
     }
     tx.commit().map_err(|e| format!("the store write did not commit: {e}"))?;
@@ -112,6 +125,7 @@ mod tests {
              CREATE TABLE targets(id INTEGER PRIMARY KEY, engagement_id INTEGER NOT NULL REFERENCES engagements(id), host TEXT NOT NULL, first_seen INTEGER, last_seen INTEGER, authorized_at INTEGER, UNIQUE(engagement_id, host));
              CREATE TABLE credentials(target_id INTEGER, principal TEXT, secret TEXT, kind TEXT, source_rule TEXT, run_id INTEGER, port INTEGER, proto TEXT, service TEXT, evidence TEXT, last_seen INTEGER, PRIMARY KEY(target_id,principal,secret));
              CREATE TABLE access_levels(target_id INTEGER, principal TEXT, level TEXT, source_rule TEXT, run_id INTEGER, port INTEGER, proto TEXT, service TEXT, evidence TEXT, last_seen INTEGER, PRIMARY KEY(target_id,principal,level));
+             CREATE TABLE findings(target_id INTEGER NOT NULL, source TEXT NOT NULL, ref TEXT NOT NULL, name TEXT, cve TEXT, severity TEXT, port INTEGER, proto TEXT, service TEXT, source_rule TEXT, evidence TEXT, last_seen INTEGER NOT NULL, PRIMARY KEY(target_id,source,ref));
              INSERT INTO engagements(id,label,created,last_touched) VALUES (1,'lab',0,0);
              INSERT INTO targets(id,engagement_id,host,authorized_at) VALUES (1,1,'10.10.11.5',1700000000);
              INSERT INTO targets(id,engagement_id,host,authorized_at) VALUES (2,1,'10.99.0.7',NULL);",
@@ -190,5 +204,42 @@ mod tests {
     fn no_facts_means_no_write_and_no_error() {
         let db = scratch("empty");
         assert_eq!(record_facts(&db, 1, "10.10.11.5", "netexec_smb_auth_check", &[], "x", 1).unwrap(), Vec::<String>::new());
+    }
+
+    fn finding(reference: &str, cve: Option<&str>, sev: &str) -> NewFact {
+        NewFact::Finding {
+            source: "nuclei".into(),
+            r#ref: reference.into(),
+            name: "nginx resolver off-by-one".into(),
+            cve: cve.map(str::to_string),
+            severity: sev.into(),
+            port: Some(443),
+            proto: Some("tcp".into()),
+            service: Some("http".into()),
+        }
+    }
+
+    #[test]
+    fn a_finding_lands_and_reupserts_in_place() {
+        let db = scratch("finding");
+        let out = record_facts(&db, 1, "10.10.11.5", "nuclei_scan", &[finding("CVE-2021-23017", Some("CVE-2021-23017"), "high")], "ev1", 100).unwrap();
+        assert_eq!(out, vec!["finding nginx resolver off-by-one [CVE-2021-23017] (nuclei) on 10.10.11.5".to_string()]);
+        // same (source,ref) with a changed severity updates, does not duplicate
+        record_facts(&db, 1, "10.10.11.5", "nuclei_scan", &[finding("CVE-2021-23017", Some("CVE-2021-23017"), "critical")], "ev2", 200).unwrap();
+        let c = Connection::open(&db).unwrap();
+        let (n, src, sev, seen): (i64, String, String, i64) = c
+            .query_row("SELECT COUNT(*), MAX(source_rule), MAX(severity), MAX(last_seen) FROM findings", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap();
+        assert_eq!((n, src.as_str(), sev.as_str(), seen), (1, "wbird:nuclei_scan", "critical", 200));
+    }
+
+    #[test]
+    fn a_finding_on_a_discovered_only_host_is_refused() {
+        let db = scratch("finding-refuse");
+        let err = record_facts(&db, 1, "10.99.0.7", "nuclei_scan", &[finding("CVE-2021-23017", Some("CVE-2021-23017"), "high")], "x", 1).unwrap_err();
+        assert!(err.contains("not authorized"), "{err}");
+        let c = Connection::open(&db).unwrap();
+        let n: i64 = c.query_row("SELECT COUNT(*) FROM findings", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
     }
 }

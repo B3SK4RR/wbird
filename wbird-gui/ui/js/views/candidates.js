@@ -227,6 +227,17 @@ function fireBlock(step, detail, ctx) {
   const here = f && f.candidate === detail.index && f.step === step.index ? f : null;
 
   if (!gate.fire_offered) {
+    if (step.needs && step.needs.length) {
+      const items = step.needs.map((n) =>
+        `<li><b>${esc(n.human)}</b> <span class="need-field">(${esc(n.field)})</span><span class="need-hint">${esc(n.hint)}</span></li>`
+      ).join("");
+      return `
+        <div class="fire dry needs" role="note">
+          <span class="badge">needs ${step.needs.length} thing${step.needs.length > 1 ? "s" : ""} first</span>
+          <ul class="needs-list">${items}</ul>
+          <span class="faint">set these in “the numbers &amp; the knobs” below, or run the move that produces them first — then this one can fire.</span>
+        </div>`;
+    }
     return `<div class="fire dry" role="note"><span class="badge">dry run only</span><span class="faint">${esc(gate.reason)}</span></div>`;
   }
   const hosts = esc(gate.hosts.join(", "));

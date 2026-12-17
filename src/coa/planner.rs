@@ -124,14 +124,22 @@ pub fn default_params_for(g: &FactGraph, ability: &str, from: &str) -> AbilityPa
         "impacket_secretsdump" => {
             if let Some(h) = hypothetical_host(from) {
                 params = params.with("target", &h);
+                // If recon or an earlier fired step wrote back a credential for this host, pre-fill
+                // the account to dump as. The principal is not a secret (it already shows on the
+                // credential node); the password/hash still stay blank for the operator.
+                if let Some(user) = credential_principal_for(g, &h) {
+                    params = params.with("username", &user);
+                }
             }
-            // username/password/hash are engagement-specific — stay blank.
         }
         "netexec_smb_auth_check" => {
             if let Some(h) = hypothetical_host(from) {
                 params = params.with("target", &h);
+                if let Some(user) = credential_principal_for(g, &h) {
+                    params = params.with("username", &user);
+                }
             }
-            // username/password are engagement-specific — stay blank.
+            // password stays blank (it is a secret the operator supplies).
         }
         "ligolo_agent_connect" => {
             // ligolo-ng's own documented default listen/connect port.
@@ -154,6 +162,18 @@ pub fn default_params_for(g: &FactGraph, ability: &str, from: &str) -> AbilityPa
         _ => {}
     }
     params
+}
+
+/// The principal (account name) of the first credential the graph holds for `host`, or `None`. The
+/// principal is read from the credential node's label (`"principal (kind)"`), never from the node id,
+/// so an IPv6 host or a colon in the secret can't corrupt it. It is not a secret.
+fn credential_principal_for(g: &FactGraph, host: &str) -> Option<String> {
+    let prefix = format!("cred:{host}:");
+    let mut ids: Vec<&String> = g.index.keys().filter(|k| k.starts_with(&prefix)).collect();
+    ids.sort();
+    let ix = g.index.get(*ids.first()?)?;
+    let label = &g.graph[*ix].label;
+    Some(label.split(" (").next().unwrap_or(label).trim().to_string())
 }
 
 /// Host from a `hypothetical:<tier>:<host>` node id (the host may itself contain colons, e.g. IPv6).
@@ -368,6 +388,40 @@ mod tests {
             .unwrap_or_else(|| panic!("no candidate ends with {ability} from {from}"))
             .params
             .clone()
+    }
+
+    #[test]
+    fn post_access_steps_prefill_username_from_a_known_credential() {
+        use crate::graph::facts::Credential;
+        let mut f = FactSet::default();
+        f.targets.push(Target { id: 1, host: HOST.into(), authorized_at: Some(1) });
+        f.credentials.push(Credential {
+            target_id: 1,
+            principal: "CORP\\jsmith".into(),
+            secret: "pw".into(),
+            kind: "password".into(),
+            port: Some(445),
+            proto: Some("tcp".into()),
+            service: Some("smb".into()),
+        });
+        let g = FactGraph::from_facts(&f);
+        let from = format!("hypothetical:access:{HOST}");
+
+        let nx = default_params_for(&g, "netexec_smb_auth_check", &from);
+        assert_eq!(nx.get("target"), Some(HOST));
+        assert_eq!(nx.get("username"), Some("CORP\\jsmith"), "a discovered account is pre-filled as the username");
+        assert_eq!(nx.get("password"), None, "the secret still stays for the operator");
+
+        let sd = default_params_for(&g, "impacket_secretsdump", &from);
+        assert_eq!(sd.get("username"), Some("CORP\\jsmith"));
+    }
+
+    #[test]
+    fn post_access_steps_leave_username_blank_without_a_credential() {
+        let g = fixture(); // no credentials recorded
+        let from = format!("hypothetical:access:{HOST}");
+        let nx = default_params_for(&g, "netexec_smb_auth_check", &from);
+        assert_eq!(nx.get("username"), None, "nothing is invented when no credential exists");
     }
 
     #[test]
