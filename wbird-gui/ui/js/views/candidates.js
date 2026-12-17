@@ -1,7 +1,7 @@
-// Candidates: a sortable list on the left, the full explanation of the selected chain on the right.
-// Each real technique is one card. Observed facts are folded into the technique they lead to, as
-// a "found via" line, so a chain reads as the actions an operator would take. Every value shown is
-// from the wbird library, and the fire state comes from the Rust gate, never from this file.
+// Ways in: interchangeable tools are folded into one path, so the list shows attack *routes*, not
+// every tool combination. Each move shows the creed's pick with the other tools one tap away; the
+// expert numbers and the editor stay available but out of the way. Every value is from the wbird
+// library and the fire state from the Rust gate — this file only arranges them.
 
 import { esc, num, pct, pad2, plural } from "../util.js";
 import { emptyPanel } from "./common.js";
@@ -9,386 +9,359 @@ import { groupSteps, contextPhrase } from "../fold.js";
 import { detailSkeleton } from "./skeleton.js";
 import { actionBarHtml } from "./actionbar.js";
 
-const SORTS = [
-  ["cost", "Cost"],
-  ["risk", "Detection"],
-  ["rev", "Reversibility"],
-  ["blast", "Blast radius"],
-];
+const BLAST_TITLE = "How far this move could reach beyond its target if it goes wrong — a crash, a lockout, a real phishing recipient. 0 is contained, 1 is far-reaching.";
 
-/** The badge class for a blast-radius label: quiet stays neutral, noticeable warns, loud is red. */
-function blastBadgeClass(label) {
-  return { noticeable: "warn", loud: "danger" }[label] ?? "";
+const SORTS = [["cost", "Effort"], ["risk", "Noise"], ["rev", "Can undo"], ["blast", "Collateral"]];
+const CAPS = [["default", "50 (default)"], ["25", "25"], ["200", "200"], ["all", "all"]];
+
+/* ---------- folding: group candidates into routes by their tier signature ---------- */
+
+// Each backend category belongs to one effect tier. The tier sequence (not the specific tool) is
+// what makes two candidates "the same route".
+const TIER = {
+  phishing: "entry", exploit: "entry", "vuln-scan": "entry",
+  "payload-delivery": "stabilize", "credential-access": "loot", "lateral-movement": "pivot",
+};
+const tierOf = (cat) => TIER[cat] ?? "step";
+
+// The plain-English verb each tool contributes to a route's one-line summary.
+const ROLE_WORD = {
+  phishing: "get in", exploit: "break in", "vuln-scan": "get in",
+  "payload-delivery": "dig in", "lateral-movement": "slip out",
+};
+const ABILITY_ROLE_WORD = {
+  impacket_secretsdump: "loot creds", netexec_smb_auth_check: "spray creds",
+  hashcat_crack: "crack", bloodhound_rusthound_collect: "map AD", ligolo_agent_connect: "slip out",
+};
+function roleWord(ability, cat) {
+  return ABILITY_ROLE_WORD[ability] ?? ROLE_WORD[cat] ?? cat;
 }
 
-const BLAST_TITLE = "How far this action could reach beyond its intended target if it goes wrong: a service crash, an account lockout, or a real third party such as a phishing recipient. 0 is contained, 1 is far-reaching.";
-
-const CAPS = [
-  ["default", "50 (default)"],
-  ["25", "25"],
-  ["200", "200"],
-  ["all", "all"],
-];
-
-function visibleCandidates(session, state) {
-  let list = session.candidates.slice();
-  if (state.paretoOnly) list = list.filter((c) => c.pareto);
-  const key = {
-    cost: (c) => c.total_cost,
-    risk: (c) => c.total_detection_risk,
-    rev: (c) => -c.min_reversibility,
-    blast: (c) => c.total_blast_radius,
-  }[state.sort] ?? ((c) => c.total_cost);
-  list.sort((a, b) => key(a) - key(b) || a.index - b.index);
-  return list;
+// The goal heading for a move, keyed on the tool first, then its tier.
+const ABILITY_GOAL = {
+  impacket_secretsdump: "Dump the box's credentials", netexec_smb_auth_check: "Spray creds over SMB",
+  hashcat_crack: "Crack the hashes", bloodhound_rusthound_collect: "Map the domain",
+  ligolo_agent_connect: "Pivot deeper into the network",
+};
+const TIER_GOAL = { entry: "Get a foothold", stabilize: "Dig in — make the access stick", loot: "Grab credentials", pivot: "Slip out — go deeper" };
+function moveGoal(ability, cat) {
+  return ABILITY_GOAL[ability] ?? TIER_GOAL[tierOf(cat)] ?? "Make a move";
 }
+
+// Full-mando names per route signature, with a fallback that still reads in-voice.
+const ROUTE_NAME = {
+  "entry>stabilize>pivot": ["The quiet knock", "straight in, straight out — no looting, just a tunnel deeper"],
+  "entry>stabilize>loot>loot": ["Shake 'em down", "get in, own the box, dump the hashes and crack them open"],
+  "entry>stabilize>loot>pivot": ["Map the bloodline", "get in, loot the creds, then let BloodHound chart the way to the crown"],
+};
+function routeName(sig, tiers) {
+  if (ROUTE_NAME[sig]) return ROUTE_NAME[sig];
+  const last = tiers[tiers.length - 1];
+  return [last === "pivot" ? "The long way round" : "Own the box", "a way to the objective"];
+}
+
+// Friendly display names for the tools, since the summary carries ability ids.
+const NAME = {
+  set_spearphish: "SET", gophish_launch_campaign: "Gophish", evilginx2_launch: "Evilginx2", phishery_inject: "Phishery",
+  metasploit_exploit: "Metasploit", searchsploit_lookup: "searchsploit", nuclei_scan: "Nuclei",
+  shellforge_mutate: "ShellForge", scarecrow_loader: "ScareCrow", evilclippy_stomp: "EvilClippy",
+  impacket_secretsdump: "secretsdump", netexec_smb_auth_check: "NetExec", hashcat_crack: "hashcat",
+  bloodhound_rusthound_collect: "BloodHound", ligolo_agent_connect: "Ligolo-ng",
+};
+const displayName = (ab) => NAME[ab] ?? (ab ? ab.split("_")[0] : ab);
+
+function sigOf(cand) {
+  return (cand.technique_categories ?? []).map((c) => tierOf(c)).join(">");
+}
+
+/** Folds candidates into routes. Each route carries its cheapest candidate as the creed's pick. */
+function foldRoutes(candidates) {
+  const by = new Map();
+  for (const c of candidates) {
+    const sig = sigOf(c);
+    if (!by.has(sig)) by.set(sig, []);
+    by.get(sig).push(c);
+  }
+  const routes = [];
+  for (const [sig, group] of by) {
+    group.sort((a, b) => a.total_cost - b.total_cost || a.index - b.index);
+    const creed = group[0];
+    const tiers = (creed.technique_categories ?? []).map((c) => tierOf(c));
+    const [name, blurb] = routeName(sig, tiers);
+    routes.push({
+      sig, group, creed, name, blurb, tiers,
+      words: (creed.technique_abilities ?? []).map((ab, i) => roleWord(ab, creed.technique_categories[i])),
+      moves: (creed.technique_abilities ?? []).length,
+    });
+  }
+  routes.sort((a, b) => a.creed.total_cost - b.creed.total_cost);
+  return routes;
+}
+
+/** The route a given candidate belongs to. */
+function routeOf(routes, index) {
+  return routes.find((r) => r.group.some((c) => c.index === index)) ?? routes[0];
+}
+
+/**
+ * For a selected candidate, the per-move tool picker: at each move, every sibling that differs only
+ * at that move is one swappable option, and switching to it is just selecting that sibling candidate.
+ */
+function pickersFor(route, selected) {
+  const vec = selected.technique_abilities ?? [];
+  const creedVec = route.creed.technique_abilities ?? [];
+  return vec.map((current, p) => {
+    const options = [];
+    const seen = new Set();
+    for (const c of route.group) {
+      const v = c.technique_abilities ?? [];
+      if (v.length !== vec.length) continue;
+      const differsOnlyHere = v.every((a, q) => q === p || a === vec[q]);
+      if (!differsOnlyHere || seen.has(v[p])) continue;
+      seen.add(v[p]);
+      const avg = c.total_detection_risk / Math.max(1, vec.length);
+      options.push({ ability: v[p], name: displayName(v[p]), index: c.index, creed: v[p] === creedVec[p], current: v[p] === current,
+        noise: avg < 0.35 ? "quiet" : avg < 0.6 ? "noisy" : "loud" });
+    }
+    options.sort((a, b) => (a.creed === b.creed ? 0 : a.creed ? -1 : 1));
+    return { options };
+  });
+}
+
+/* ---------- left column: the routes ---------- */
+
+// Route "noise" = average detection per move, so a route that leans on quiet tools reads quiet.
+function noiseDot(avgDetection) {
+  const [cls, word] = avgDetection < 0.35 ? ["quiet", "quiet"] : avgDetection < 0.6 ? ["warn", "noisy"] : ["loud", "loud"];
+  return `<span class="noise ${cls}"><span class="bdot"></span>${word}</span>`;
+}
+
+function routeRow(route, i, selectedIndex, isCreedRoute) {
+  const c = route.creed;
+  const selected = route.group.some((g) => g.index === selectedIndex);
+  return `
+    <button class="route spot${selected ? " sel" : ""}" type="button" role="option" aria-selected="${selected}"
+      data-action="select" data-index="${c.index}" data-keys="space" data-peek="candidate">
+      <div class="route-nm">${esc(route.name)}${isCreedRoute ? ' <span class="creed-tag">the creed suggests</span>' : ""}</div>
+      <div class="route-fl">${route.words.map((w) => esc(w)).join(' <i>→</i> ')}</div>
+      <div class="route-meta">${noiseDot(c.total_detection_risk / Math.max(1, route.moves))}<span>effort <b>${num(c.total_cost)}</b></span><span>${plural(route.moves, "move")}</span></div>
+    </button>`;
+}
+
+function routesPanel(ctx, routes) {
+  const { state } = ctx;
+  const body = routes.length
+    ? routes.map((r, i) => routeRow(r, i, state.selected, i === 0)).join("")
+    : `<p class="muted" style="padding:14px 12px">no way through yet — the trail's gone cold. check the dossier.</p>`;
+  return `
+    <div class="panel list-panel">
+      <div class="list-head"><span>ways in</span><span class="hint">pick a route</span></div>
+      <div class="cand-list" role="listbox" aria-label="Routes">${body}</div>
+    </div>`;
+}
+
+/* ---------- top banner + expert controls (progressive disclosure) ---------- */
 
 function optionList(options, selected) {
   return options.map(([v, label]) => `<option value="${v}"${v === selected ? " selected" : ""}>${esc(label)}</option>`).join("");
 }
 
-function toolbar(ctx, shown, total) {
+function banner(ctx, routes, total) {
   const { state, session } = ctx;
+  const creed = routes[0];
+  const lead = creed
+    ? `<b>${plural(routes.length, "way")} in</b> · the creed likes <b>${esc(creed.name.toLowerCase())}</b>`
+    : "no routes yet";
   return `
-    <section class="cand-toolbar" aria-label="Objective and filters">
-      <div class="field">
-        <label for="fromInput">From</label>
-        <input id="fromInput" class="input" type="text" spellcheck="false" autocomplete="off"
-          value="${esc(state.draftFrom)}" placeholder="${esc(session.from ?? "start node")}"
-          data-draft="from" data-enter="regenerate">
-      </div>
-      <div class="field">
-        <label for="toInput">To</label>
-        <input id="toInput" class="input" type="text" spellcheck="false" autocomplete="off"
-          value="${esc(state.draftTo)}" placeholder="${esc(session.to ?? "objective node")}"
-          data-draft="to" data-enter="regenerate">
-      </div>
-      <button class="btn primary" type="button" data-action="regenerate">Regenerate</button>
-      <span class="toolbar-sep" aria-hidden="true"></span>
-      <div class="field">
-        <label for="sortSel">Sort</label>
-        <select id="sortSel" class="select" data-change="sort">${optionList(SORTS, state.sort)}</select>
-      </div>
-      <div class="field">
-        <label for="capSel">Cap</label>
-        <select id="capSel" class="select" data-change="cap">${optionList(CAPS, state.cap)}</select>
-      </div>
-      <label class="toggle"><input type="checkbox" data-change="pareto"${state.paretoOnly ? " checked" : ""}> Pareto front only</label>
-      <span class="toolbar-spacer"></span>
-      <span class="panel-meta">${shown} of ${plural(total, "candidate")}</span>
+    <section class="cand-banner" aria-label="Routes and controls">
+      <span class="banner-lead">${lead}</span>
+      <span class="banner-spacer"></span>
+      <details class="expert">
+        <summary>⚙ fine-tune the hunt</summary>
+        <div class="expert-body">
+          <div class="field"><label for="fromInput">start</label>
+            <input id="fromInput" class="input" type="text" spellcheck="false" autocomplete="off"
+              value="${esc(state.draftFrom)}" placeholder="${esc(session.from ?? "start node")}" data-draft="from" data-enter="regenerate"></div>
+          <div class="field"><label for="toInput">goal</label>
+            <input id="toInput" class="input" type="text" spellcheck="false" autocomplete="off"
+              value="${esc(state.draftTo)}" placeholder="${esc(session.to ?? "objective node")}" data-draft="to" data-enter="regenerate"></div>
+          <button class="btn primary" type="button" data-action="regenerate">Re-plan</button>
+          <span class="toolbar-sep" aria-hidden="true"></span>
+          <div class="field"><label for="sortSel">rank by</label>
+            <select id="sortSel" class="select" data-change="sort">${optionList(SORTS, state.sort)}</select></div>
+          <div class="field"><label for="capSel">keep</label>
+            <select id="capSel" class="select" data-change="cap">${optionList(CAPS, state.cap)}</select></div>
+          <label class="toggle"><input type="checkbox" data-change="pareto"${state.paretoOnly ? " checked" : ""}> creed's picks only</label>
+        </div>
+      </details>
     </section>`;
 }
 
-/** Shown above the list when this view was started from a step whose output was recorded in the store. */
-function groundedBanner(session) {
-  if (!session.grounded) return "";
-  const g = session.grounded;
-  const facts = g.recorded.map((r) => `<b>${esc(r)}</b>`).join(", ");
-  return `
-    <div class="notice assumed-banner" role="status">
-      <span class="glyph">→</span>
-      <span>continuing from: <b>${esc(g.ability)}</b> reached <b>${esc(g.from_label)}</b>. Its output was read back and
-        recorded in the store: ${facts}. These candidates are reloaded from the store, so they reflect those facts.</span>
-    </div>`;
-}
+/* ---------- right column: the chosen route, move by move ---------- */
 
-/** Shown above the list when this view was started from a step that is assumed to have worked. */
-function assumedBanner(session) {
-  if (!session.assumed) return "";
-  const a = session.assumed;
-  return `
-    <div class="notice assumed-banner" role="status">
-      <span class="glyph">→</span>
-      <span>continuing from: <b>${esc(a.ability)}</b> reached <b>${esc(a.to_label)}</b>, <b>assuming success</b>.
-        Its output was not read back into facts, so these candidates still reflect only what Amban recorded.</span>
-    </div>`;
-}
-
-/** A row's identity: its chain. The same chain keeps its identity across sorts and regenerations. */
-function rowKey(c, seen) {
-  const base = `${c.chain.join(">")}|${c.abilities.join(">")}`;
-  const n = (seen.get(base) ?? 0) + 1;
-  seen.set(base, n);
-  return n === 1 ? base : `${base}#${n}`;
-}
-
-function row(c, i, maxCost, maxRisk, maxBlast, minCost, selected, key) {
-  const cheapest = c.total_cost === minCost;
-  const risky = maxRisk > 0 && c.total_detection_risk / maxRisk >= 0.75;
-  const headline = c.techniques.length ? c.techniques.join(" → ") : "(no techniques)";
-  return `
-    <button class="cand-row spot" type="button" role="option" aria-selected="${selected ? "true" : "false"}"
-      data-action="select" data-index="${c.index}" data-key="${esc(key)}" data-keys="space" data-peek="candidate">
-      <span class="idx">
-        <span class="pareto-mark"${c.pareto ? ' title="On the Pareto front"' : ' style="opacity:0" aria-hidden="true"'}>◆</span>
-        #${pad2(c.index + 1)}
-      </span>
-      <span class="chain">
-        <span class="chain-text">${esc(headline)}</span>
-        <span class="chain-sub">${esc(c.chain.join(" → "))}</span>
-      </span>
-      <span class="num${cheapest ? " best" : ""}">${num(c.total_cost)}
-        <span class="meter"><i style="width:${pct(c.total_cost, maxCost)}%"></i></span></span>
-      <span class="num${risky ? " hot" : ""}">${num(c.total_detection_risk)}
-        <span class="meter warn"><i style="width:${pct(c.total_detection_risk, maxRisk)}%"></i></span></span>
-      <span class="num">${num(c.min_reversibility)}
-        <span class="meter"><i style="width:${Math.round(c.min_reversibility * 100)}%"></i></span></span>
-      <span class="num${c.blast_label === "loud" ? " hot" : ""}" title="${esc(BLAST_TITLE)}">${num(c.total_blast_radius)}
-        <span class="badge ${blastBadgeClass(c.blast_label)}">${esc(c.blast_label)}</span></span>
-    </button>`;
-}
-
-function listPanel(ctx, shown) {
-  const { session, state } = ctx;
-  const all = session.candidates;
-  const maxCost = Math.max(0, ...all.map((c) => c.total_cost));
-  const maxRisk = Math.max(0, ...all.map((c) => c.total_detection_risk));
-  const maxBlast = Math.max(0, ...all.map((c) => c.total_blast_radius));
-  const minCost = Math.min(...all.map((c) => c.total_cost));
-  let body;
-  if (shown.length === 0) {
-    const msg = all.length === 0 ? "Nothing to rank yet. See the reason in the detail pane." : "No candidate matches the Pareto filter.";
-    body = `<p class="muted" style="padding:14px 10px">${esc(msg)}</p>`;
-  } else {
-    const seen = new Map();
-    body = shown.map((c, i) => row(c, i, maxCost, maxRisk, maxBlast, minCost, c.index === state.selected, rowKey(c, seen))).join("");
+function pickerHtml(picker) {
+  if (!picker || picker.options.length <= 1) {
+    const only = picker?.options[0];
+    return only ? `<span class="pill is-current">${esc(only.name)}<span class="car">only option</span></span>` : "";
   }
+  const current = picker.options.find((o) => o.current) ?? picker.options[0];
+  const others = picker.options.filter((o) => !o.current);
+  const chips = others.map((o) =>
+    `<button class="alt${o.creed ? " creed" : ""}" type="button" data-action="select" data-index="${o.index}" title="swap this move to ${esc(o.name)}">${esc(o.name)}${o.creed ? ' <span class="star">★</span>' : ""}</button>`
+  ).join("");
+  const peek = picker.options.map((o) =>
+    `<button class="opt${o.current ? " on" : ""}" type="button" data-action="select" data-index="${o.index}"${o.current ? ' aria-current="true"' : ""} title="${o.current ? "current pick" : `swap this move to ${esc(o.name)}`}"><span class="nm">${esc(o.name)}${o.creed ? ' <span class="star">★</span>' : ""}</span><span class="hint ${o.noise}">${o.noise}</span></button>`
+  ).join("");
   return `
-    <div class="panel list-panel">
-      <div class="list-head" role="presentation">
-        <span></span><span>techniques</span><span class="num">cost</span><span class="num">risk</span><span class="num">rev</span><span class="num">blast</span>
-      </div>
-      <div class="cand-list" role="listbox" aria-label="Candidates">${body}</div>
-    </div>`;
+    <span class="picker">
+      <span class="pill is-current" tabindex="0" aria-haspopup="true">${esc(current.name)}${current.creed ? ' <span class="star">★</span>' : ""}<span class="car">▾ ${plural(others.length, "other")}</span></span>
+      <span class="peek" role="group" aria-label="tools for this move">${peek}<span class="peek-foot">★ the creed's pick</span></span>
+    </span>
+    <span class="alts">${chips}</span>`;
 }
 
-function stat(label, value, hint) {
-  return `<div class="stat"><div class="eyebrow">${esc(label)}</div><div class="value">${value}</div><div class="hint">${esc(hint)}</div></div>`;
-}
-
-function derivationText(step) {
-  const from = step.from_derivation ?? "(no fact label recorded)";
-  const to = step.to_derivation ?? "(no fact label recorded)";
-  return `from: ${from}\nto:   ${to}`;
-}
-
-/** The live fire control for one technique. What it shows is decided by the backend gate and this
- *  candidate's armed state; the frontend only renders it. */
+/** The live fire control for one move, decided by the backend gate. */
 function fireBlock(step, detail, ctx) {
   const gate = step.fire;
   const f = ctx.state.fire;
   const here = f && f.candidate === detail.index && f.step === step.index ? f : null;
 
   if (!gate.fire_offered) {
-    return `
-      <div class="fire dry" role="note">
-        <span class="badge">dry run only</span>
-        <span class="faint">${esc(gate.reason)}</span>
-      </div>`;
+    return `<div class="fire dry" role="note"><span class="badge">dry run only</span><span class="faint">${esc(gate.reason)}</span></div>`;
   }
-
   const hosts = esc(gate.hosts.join(", "));
   if (!here) {
     return `
       <div class="fire ready">
-        <button class="btn danger small" type="button" data-action="fire-arm">Arm live fire</button>
-        <span class="faint">${hosts} ${gate.hosts.length > 1 ? "are" : "is"} authorized in Amban. Arming shows the exact command. Nothing runs until you confirm.</span>
+        <button class="btn danger small" type="button" data-action="fire-arm">⚡ Arm this move</button>
+        <span class="faint">${hosts} ${gate.hosts.length > 1 ? "are" : "is"} authorized in Amban. arming shows the exact command — nothing runs till you confirm. this is the way.</span>
       </div>`;
   }
-
   if (here.phase === "armed") {
     return `
       <div class="fire armed" data-fire-state="armed">
-        <div class="fire-head">
-          <span class="badge warn">armed</span>
-          <span class="faint">Authorized: ${hosts}</span>
-          <span class="spacer"></span>
-          <span class="faint" data-fire-expiry>expires in ${Math.max(0, Math.ceil((here.expiresAt - Date.now()) / 1000))}s</span>
-        </div>
+        <div class="fire-head"><span class="badge warn">armed</span><span class="faint">authorized: ${hosts}</span><span class="spacer"></span>
+          <span class="faint" data-fire-expiry>expires in ${Math.max(0, Math.ceil((here.expiresAt - Date.now()) / 1000))}s</span></div>
         <pre class="fire-cmd">${esc(here.command)}</pre>
-        <div class="fire-actions">
-          <button class="btn danger" type="button" data-action="fire-confirm">Confirm fire</button>
-          <button class="btn ghost small" type="button" data-action="fire-cancel">Disarm</button>
-          <span class="faint">Confirming runs exactly this command, once.</span>
-        </div>
+        <div class="fire-actions"><button class="btn danger" type="button" data-action="fire-confirm">Send it</button>
+          <button class="btn ghost small" type="button" data-action="fire-cancel">Stand down</button>
+          <span class="faint">confirming runs exactly this, once.</span></div>
       </div>`;
   }
-
   if (here.phase === "running") {
     return `
       <div class="fire running" data-fire-state="running">
-        <div class="fire-head">
-          <span class="pulse-dot" aria-hidden="true"></span>
-          <span class="running-label">running</span>
-          <span class="faint" data-fire-pid>${here.pid ? `pid ${here.pid}` : "starting…"}</span>
-          <span class="spacer"></span>
-          <span class="faint tabular" data-fire-elapsed>0.0s</span>
-        </div>
-        <pre class="fire-cmd">${esc(here.command)}</pre>
-        <div class="sweep" aria-hidden="true"><i></i></div>
+        <div class="fire-head"><span class="pulse-dot" aria-hidden="true"></span><span class="running-label">on the hunt</span>
+          <span class="faint" data-fire-pid>${here.pid ? `pid ${here.pid}` : "starting…"}</span><span class="spacer"></span>
+          <span class="faint tabular" data-fire-elapsed>0.0s</span></div>
+        <pre class="fire-cmd">${esc(here.command)}</pre><div class="sweep" aria-hidden="true"><i></i></div>
       </div>`;
   }
-
   if (here.phase === "done") {
-    const r = here.result;
-    const ok = here.ok;
+    const r = here.result, ok = here.ok;
     return `
       <div class="fire result ${ok ? "ok" : "err"}" data-fire-state="${ok ? "ok" : "failed"}">
-        <div class="fire-head">
-          <span class="verdict-mark ${ok ? "ok" : "err"}" aria-hidden="true">${ok ? "✓" : "✕"}</span>
-          <span class="badge ${ok ? "accent" : "danger"}">${ok ? "succeeded" : "failed"}</span>
-          <span class="faint">${esc(r.outcome)}</span>
-        </div>
+        <div class="fire-head"><span class="verdict-mark ${ok ? "ok" : "err"}" aria-hidden="true">${ok ? "✓" : "✕"}</span>
+          <span class="badge ${ok ? "accent" : "danger"}">${ok ? "landed" : "missed"}</span><span class="faint">${esc(r.outcome)}</span></div>
         ${here.note ? `<p class="faint fire-note">${esc(here.note)}</p>` : ""}
         <pre class="fire-cmd">${esc(here.command)}</pre>
         ${r.stdout ? `<div class="stream"><span class="eyebrow">stdout</span><pre class="outcome ok">${esc(r.stdout)}</pre></div>` : ""}
         ${r.stderr ? `<div class="stream"><span class="eyebrow">stderr</span><pre class="outcome err">${esc(r.stderr)}</pre></div>` : ""}
         <div class="fire-actions">
-          ${ok ? `<button class="btn primary" type="button" data-action="chain-further">Chain further from here</button>` : ""}
-          <button class="btn ghost small" type="button" data-action="fire-dismiss">Dismiss</button>
-          ${ok ? `<span class="faint">${here.recorded?.length ? "Continues from this step's destination, reloaded from the facts its output recorded." : "Continues from this step's destination, assuming it worked."}</span>` : ""}
-        </div>
+          ${ok ? `<button class="btn primary" type="button" data-action="chain-further">Chase it further</button>` : ""}
+          <button class="btn ghost small" type="button" data-action="fire-dismiss">Dismiss</button></div>
       </div>`;
   }
-
-  // refused: the arm or confirm was refused by the gate; the reason is shown and recorded in the log.
   return `
-    <div class="fire dry" role="note" data-fire-state="refused">
-      <span class="badge danger">refused</span>
-      <span class="faint">${esc(here.reason)}</span>
-      <button class="btn ghost small" type="button" data-action="fire-dismiss">Dismiss</button>
-    </div>`;
+    <div class="fire dry" role="note" data-fire-state="refused"><span class="badge danger">refused</span>
+      <span class="faint">${esc(here.reason)}</span><button class="btn ghost small" type="button" data-action="fire-dismiss">Dismiss</button></div>`;
 }
 
-function techniqueCard(step, ordinal, i, ctx, detail, context) {
-  const outcomes = ctx.state.log.filter((e) => e.candidate === detail.index && e.step === step.index && (e.kind === "built" || e.kind === "error"));
-  const last = outcomes[0];
-  const backendBadge = `<span class="badge accent" title="Backend that builds this step's command">${esc(step.backend_name)}</span>`;
-  const riskBadge = `<span class="badge" title="${esc(step.risk_source_text)}">risk: backend</span>`;
-  const blastTag = `<span class="badge ${blastBadgeClass(step.blast_label)}" title="${esc(BLAST_TITLE)}">blast: ${esc(step.blast_label)}</span>`;
-  const foundVia = context.length
-    ? `<div class="found-via"><span class="found-via-label">found via</span> ${context.map((s) => esc(contextPhrase(s))).join(" · ")}</div>`
-    : "";
-  const fields = step.editable_fields.map((f) => `
-      <div class="editor-row">
-        <span>${esc(f)}</span>
-        <input class="input" type="text" spellcheck="false" autocomplete="off" aria-label="${esc(f)} for technique ${ordinal}"
-          value="${esc(step.params[f] ?? "")}" data-enter="save-field">
-        <button class="btn small" type="button" data-action="save-field" data-field="${esc(f)}">Save</button>
-      </div>`).join("");
+function moveCard(step, ordinal, i, ctx, detail, picker) {
+  const goal = moveGoal(step.ability, step.category);
+  const blastTag = `<span class="badge ${step.blast_label === "loud" ? "danger" : step.blast_label === "noticeable" ? "warn" : ""}" title="${esc(BLAST_TITLE)}">${esc(step.blast_label)}</span>`;
+  const fields = step.editable_fields.map((fname) => `
+      <div class="editor-row"><span>${esc(fname)}</span>
+        <input class="input" type="text" spellcheck="false" autocomplete="off" aria-label="${esc(fname)}"
+          value="${esc(step.params[fname] ?? "")}" data-enter="save-field">
+        <button class="btn small" type="button" data-action="save-field" data-field="${esc(fname)}">Save</button></div>`).join("");
 
   return `
-    <article class="step${step.choke ? " choke" : ""}" data-step="${step.index}" style="--i:${Math.min(i, 10)}">
+    <article class="step" data-step="${step.index}" style="--i:${Math.min(i, 10)}">
       <span class="step-no">${ordinal}</span>
-      <div class="step-head">
-        <span class="ability">${esc(step.ability)}</span>
-        ${backendBadge}
-        ${riskBadge}
-        ${blastTag}
-        ${step.choke ? '<span class="badge accent">shared by every candidate</span>' : ""}
-      </div>
-      ${foundVia}
-      <div class="route">
-        <span class="arrow">from</span>
-        <span class="node">${esc(step.from_label)}<br><span class="faint">${esc(step.from)}</span></span>
-        <span class="arrow">to</span>
-        <span class="node">${esc(step.to_label)}<br><span class="faint">${esc(step.to)}</span></span>
-      </div>
-      <div class="step-metrics">
-        <span>cost <b>${num(step.cost)}</b></span>
-        <span>detection <b>${num(step.detection_risk)}</b></span>
-        <span>reversibility <b>${num(step.reversibility)}</b></span>
-        <span title="${esc(BLAST_TITLE)}">blast radius <b>${num(step.blast_radius)}</b> <span class="badge ${blastBadgeClass(step.blast_label)}">${esc(step.blast_label)}</span></span>
-      </div>
-      <p class="rationale">${esc(step.rationale)}</p>
-      <pre class="derivation">${esc(derivationText(step))}</pre>
-
+      <div class="move-goal">${esc(goal)}</div>
+      <div class="tool"><span class="lbl">tool</span>${pickerHtml(picker)}</div>
+      <p class="why">${esc(step.rationale)}</p>
       ${ctx.readOnly ? "" : fireBlock(step, detail, ctx)}
-
-      ${ctx.readOnly ? "" : `<div class="editor" aria-label="Edit technique ${ordinal}">
-        <div class="editor-row">
-          <span>ability</span>
-          <input class="input" type="text" spellcheck="false" autocomplete="off" aria-label="ability for technique ${ordinal}"
-            value="${esc(step.ability)}" data-enter="save-field">
-          <button class="btn small" type="button" data-action="save-field" data-field="ability">Save</button>
+      ${ctx.readOnly ? "" : `
+      <details class="nerd">
+        <summary>the numbers &amp; the knobs</summary>
+        <div class="step-metrics">
+          <span>effort <b>${num(step.cost)}</b></span>
+          <span>noise <b>${num(step.detection_risk)}</b></span>
+          <span>can undo <b>${num(step.reversibility)}</b></span>
+          <span title="${esc(BLAST_TITLE)}">collateral <b>${num(step.blast_radius)}</b> ${blastTag}</span>
         </div>
-        ${fields}
-        <div class="editor-actions">
-          <button class="btn primary small" type="button" data-action="dispatch">Build command line</button>
-          <span class="faint">Builds the command only. Nothing is executed.</span>
+        <div class="editor" aria-label="Edit move ${ordinal}">
+          ${fields}
+          <div class="editor-actions"><button class="btn primary small" type="button" data-action="dispatch">Build the command</button>
+            <span class="faint">builds the command only. nothing runs.</span></div>
         </div>
-        ${last ? `<pre class="outcome ${last.ok ? "ok" : "err"}">${esc(last.outcome)}</pre>` : ""}
-      </div>`}
+      </details>`}
     </article>`;
 }
 
-/** Observed facts after the last technique, listed compactly so none are silently dropped. */
 function trailingBlock(trailing) {
   if (trailing.length === 0) return "";
   const items = trailing.map((s) => `<li>${esc(contextPhrase(s))}</li>`).join("");
-  return `<div class="observed-tail"><div class="eyebrow">observed facts with no technique after them</div><ul>${items}</ul></div>`;
+  return `<div class="observed-tail"><div class="eyebrow">facts with no move after them</div><ul>${items}</ul></div>`;
 }
 
-function stepsHtml(detail, ctx) {
+function movesHtml(detail, ctx, pickers) {
   const { groups, trailing } = groupSteps(detail.steps);
-  if (groups.length === 0 && trailing.length === 0) {
-    return `<p class="muted">This chain has no steps.</p>`;
-  }
-  const cards = groups.map((g, i) => techniqueCard(g.technique, i + 1, i, ctx, detail, g.context)).join("");
-  const empty = groups.length === 0
-    ? `<p class="muted">This chain is only observed facts and names no technique, so there is nothing to fire.</p>`
-    : "";
+  if (groups.length === 0 && trailing.length === 0) return `<p class="muted">this route has no moves.</p>`;
+  const cards = groups.map((g, i) => moveCard(g.technique, i + 1, i, ctx, detail, pickers[i])).join("");
+  const empty = groups.length === 0 ? `<p class="muted">this route is only observed facts — nothing to fire.</p>` : "";
   return `${cards}${empty}${trailingBlock(trailing)}`;
 }
 
-/**
- * The full explanation of the selected candidate. With `ctx.readOnly` set (the quick-look peek), the
- * same rendering is produced without the controls that act on the candidate: no fire block, no editor.
- */
 export function detailHtml(ctx) {
   const { session, state } = ctx;
   const detail = state.details.get(state.selected);
-  if (session.candidates.length === 0) {
-    return emptyPanel("Candidate detail", session.note || "No candidates to explain.");
-  }
-  if (!detail || detail.index !== state.selected) {
-    return detailSkeleton();
-  }
-  const summary = session.candidates[detail.index];
+  if (session.candidates.length === 0) return emptyPanel("The plan", session.note || "no routes to walk.");
+  if (!detail || detail.index !== state.selected) return detailSkeleton();
+
+  const routes = ctx._routes ?? foldRoutes(session.candidates);
+  const route = routeOf(routes, detail.index);
+  const selectedSummary = session.candidates.find((c) => c.index === detail.index) ?? route.creed;
+  const pickers = pickersFor(route, selectedSummary);
+  const isCreed = route.creed.index === detail.index;
+
   const head = `
     <div class="panel-head">
       <div class="detail-title">
-        <h2>candidate #${pad2(detail.index + 1)}</h2>
-        ${detail.pareto ? '<span class="badge accent"><span class="pareto-mark">◆</span> Pareto front</span>' : '<span class="badge">dominated</span>'}
-        <span class="faint">${plural(summary.techniques.length, "technique")}</span>
+        <h2>${esc(route.name)}</h2>
+        ${isCreed ? '<span class="badge accent">the creed suggests</span>' : '<span class="badge">your swap</span>'}
+        <span class="faint">${plural(route.moves, "move")}</span>
       </div>
-      <span class="spacer"></span>
-      <span class="panel-meta">${esc(summary.chain.join("  →  "))}</span>
     </div>`;
-  const stats = `
-    <div class="stat-row">
-      ${stat("Total cost", num(detail.total_cost), "sum of step costs")}
-      ${stat("Detection risk", num(detail.total_detection_risk), "sum across steps")}
-      ${stat("Reversibility", num(detail.min_reversibility), "weakest step (minimum)")}
-    </div>`;
-  return `${head}<div class="detail-scroll detail-enter">${stats}<div class="steps">${stepsHtml(detail, ctx)}</div></div>`;
+  const lead = `<p class="route-lead">${esc(route.blurb)}. the creed already picked a tool for each move — swap any of them. nothing runs till you say so.</p>`;
+  return `${head}<div class="detail-scroll detail-enter">${lead}<div class="steps">${movesHtml(detail, ctx, pickers)}</div></div>`;
 }
 
-/** The detail panel, with the floating action bar at its foot when there is a selected candidate. */
 function detailPanelHtml(ctx) {
   const bar = actionBarHtml(ctx);
   return `<div class="panel detail-panel${bar ? " has-bar" : ""}" id="detailPanel">${detailHtml(ctx)}${bar}</div>`;
 }
 
 export function render(ctx) {
-  const { session, state } = ctx;
-  const shown = session.candidates.length ? visibleCandidates(session, state) : [];
+  const { session } = ctx;
+  const routes = session.candidates.length ? foldRoutes(session.candidates) : [];
+  ctx._routes = routes;
   return `
-    ${toolbar(ctx, shown.length, session.candidates.length)}
-    ${groundedBanner(session)}
-    ${assumedBanner(session)}
+    ${banner(ctx, routes, session.candidates.length)}
     <section class="master-detail">
-      ${listPanel(ctx, shown)}
+      ${routesPanel(ctx, routes)}
       ${detailPanelHtml(ctx)}
     </section>`;
 }
