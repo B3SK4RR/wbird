@@ -700,7 +700,14 @@ fn write_parsed(plan: &Plan, audit_path: &Path, at: u64, parsed: &wbird::writeba
         return Ok(Err(why));
     };
     let evidence = format!("wbird live fire of {} at audit {at}, candidate {} step {}: {}", plan.ability, plan.candidate, plan.step, parsed.note);
-    match wbird::writeback::record_facts(&plan.db_path, engagement, &parsed.host, &plan.ability, &parsed.facts, &evidence, (now_ms() / 1000) as i64) {
+    // Some parsers (searchsploit) recognize facts from output whose command names no host; the facts
+    // belong to the host the step fired against, so fall back to the plan's single target.
+    let host = if parsed.host.is_empty() {
+        plan.hosts.first().cloned().unwrap_or_default()
+    } else {
+        parsed.host.clone()
+    };
+    match wbird::writeback::record_facts(&plan.db_path, engagement, &host, &plan.ability, &parsed.facts, &evidence, (now_ms() / 1000) as i64) {
         Ok(written) => {
             let outcome = format!("wrote {} row(s) to the store: {}", written.len(), written.join("; "));
             append_fact_record(audit_path, plan, at, true, &outcome, masks)?;

@@ -139,6 +139,35 @@ pub struct CandidateDto {
     pub technique_categories: Vec<&'static str>,
     /// Node labels along the chain: the start, then the node each step reaches.
     pub chain: Vec<String>,
+    /// Vulnerability intelligence for the CVEs this candidate's findings carry, or `null` when it
+    /// has no CVE-bearing finding yet (nothing fired, or the hits had no CVE). Drives the KEV /
+    /// actively-exploited / newest-CVE / probability ranking and filtering in the GUI.
+    pub intel: Option<CandidateIntelDto>,
+}
+
+/// Fused vulnerability intelligence for one candidate, aggregated over the CVEs of the findings on
+/// the hosts it touches. All of it comes from the local intel cache (CISA KEV + EPSS + PoC refs);
+/// when the cache is empty the CVE ids still populate `top_cve`/`newest_cve`, with zero scores.
+#[derive(Serialize)]
+pub struct CandidateIntelDto {
+    /// Highest fused exploitability (0..1) among this candidate's CVEs.
+    pub exploitability: f64,
+    /// Any CVE is on CISA KEV (known exploited in the wild).
+    pub kev: bool,
+    /// Any KEV entry is flagged known-ransomware.
+    pub ransomware: bool,
+    /// Highest EPSS probability (0..1) among this candidate's CVEs.
+    pub epss: f64,
+    /// Any CVE has a public PoC reference.
+    pub poc: bool,
+    /// The CVE driving the highest exploitability (for display).
+    pub top_cve: String,
+    /// The most recent CVE id (by year then number).
+    pub newest_cve: String,
+    /// Numeric rank of `newest_cve` (year*1_000_000 + number) for the "newest" sort.
+    pub newest_rank: i64,
+    /// How many distinct CVEs this candidate's findings carry.
+    pub cve_count: usize,
 }
 
 #[derive(Serialize)]
@@ -258,6 +287,20 @@ pub struct StepDto {
     pub choke: bool,
     /// Whether this step can be armed for live execution, and the reason when it cannot.
     pub fire: GateDto,
+    /// The required params this step is still missing, each explained in plain language, so the UI
+    /// never shows a bare "missing required param: x". Empty when the step is ready to fire.
+    pub needs: Vec<StepNeedDto>,
+}
+
+/// One required parameter a step is still missing, in plain language.
+#[derive(Serialize)]
+pub struct StepNeedDto {
+    /// The backend's own field name (what the editor edits), e.g. "username".
+    pub field: String,
+    /// What the field is, in a few plain words.
+    pub human: String,
+    /// Where the value comes from / how to get it.
+    pub hint: String,
 }
 
 #[derive(Serialize)]
@@ -439,6 +482,9 @@ fn session_dto(view: &Loaded) -> SessionDto {
     };
 
     let front = pareto_front(&view.app.candidates);
+    // Open the intel sidecar (CISA KEV + EPSS + PoC) next to the fact store, read-only and
+    // best-effort: if it isn't there or won't open, candidates simply carry no intel.
+    let intel = wbird::intel::Intel::open(&wbird::intel::default_db_path(std::path::Path::new(&view.db_path))).ok();
     let candidates: Vec<CandidateDto> = view
         .app
         .candidates
@@ -458,6 +504,7 @@ fn session_dto(view: &Loaded) -> SessionDto {
             technique_abilities: technique_abilities_of(&c.steps),
             technique_categories: technique_categories_of(&c.steps),
             chain: chain_labels(&view.graph, c, &masker),
+            intel: intel.as_ref().and_then(|i| candidate_intel(view, i, c)),
         })
         .collect();
 
@@ -487,6 +534,96 @@ fn session_dto(view: &Loaded) -> SessionDto {
 }
 
 /// The ability ids that resolve to a registered backend. Observed-fact edges are not techniques.
+/// The host a candidate-path node id refers to (`target:`, `service:`, `hypothetical:<tier>:`).
+/// Splitting a `service:` id from the right keeps an IPv6 host intact. Other node kinds yield None.
+fn node_host(id: &str) -> Option<String> {
+    if let Some(h) = id.strip_prefix("target:") {
+        return (!h.is_empty()).then(|| h.to_string());
+    }
+    if let Some(rest) = id.strip_prefix("service:") {
+        let mut p = rest.rsplitn(3, ':');
+        let _proto = p.next()?;
+        let _port = p.next()?;
+        let host = p.next()?;
+        return (!host.is_empty()).then(|| host.to_string());
+    }
+    if let Some(rest) = id.strip_prefix("hypothetical:") {
+        let (_tier, host) = rest.split_once(':')?;
+        return (!host.is_empty()).then(|| host.to_string());
+    }
+    None
+}
+
+/// Sort key for "newest CVE": `CVE-YYYY-NNNN` -> year*1_000_000 + number. Non-CVE ids rank 0.
+fn cve_rank(cve: &str) -> i64 {
+    let Some(rest) = cve.strip_prefix("CVE-") else { return 0 };
+    let Some((year, num)) = rest.split_once('-') else { return 0 };
+    match (year.parse::<i64>(), num.parse::<i64>()) {
+        (Ok(y), Ok(n)) => y * 1_000_000 + n.min(999_999),
+        _ => 0,
+    }
+}
+
+/// Aggregates intel over the CVEs of the findings on the hosts a candidate touches. Returns None
+/// when the candidate has no CVE-bearing finding (so the GUI shows no intel for it).
+fn candidate_intel(view: &Loaded, intel: &wbird::intel::Intel, cand: &Operation) -> Option<CandidateIntelDto> {
+    use std::collections::{BTreeSet, HashMap, HashSet};
+    let mut hosts: HashSet<String> = HashSet::new();
+    for s in &cand.steps {
+        if let Some(h) = node_host(&s.from) {
+            hosts.insert(h);
+        }
+        if let Some(h) = node_host(&s.to) {
+            hosts.insert(h);
+        }
+    }
+    let id_host: HashMap<i64, &str> = view.facts.targets.iter().map(|t| (t.id, t.host.as_str())).collect();
+    let mut cves: BTreeSet<String> = BTreeSet::new();
+    for f in &view.facts.findings {
+        if let (Some(host), Some(cve)) = (id_host.get(&f.target_id), f.cve.as_deref()) {
+            if hosts.contains(*host) && !cve.is_empty() {
+                cves.insert(cve.to_ascii_uppercase());
+            }
+        }
+    }
+    if cves.is_empty() {
+        return None;
+    }
+    let (mut exploitability, mut kev, mut ransomware, mut epss, mut poc) = (0.0_f64, false, false, 0.0_f64, false);
+    let (mut top_cve, mut newest_cve, mut newest_rank) = (String::new(), String::new(), -1_i64);
+    for cve in &cves {
+        let e = intel.enrich(cve);
+        if e.exploitability >= exploitability || top_cve.is_empty() {
+            exploitability = e.exploitability;
+            top_cve = cve.clone();
+        }
+        if let Some(k) = &e.kev {
+            kev = true;
+            ransomware |= k.known_ransomware;
+        }
+        if let Some(ep) = &e.epss {
+            epss = epss.max(ep.score);
+        }
+        poc |= !e.pocs.is_empty();
+        let r = cve_rank(cve);
+        if r > newest_rank {
+            newest_rank = r;
+            newest_cve = cve.clone();
+        }
+    }
+    Some(CandidateIntelDto {
+        exploitability,
+        kev,
+        ransomware,
+        epss,
+        poc,
+        top_cve,
+        newest_cve,
+        newest_rank: newest_rank.max(0),
+        cve_count: cves.len(),
+    })
+}
+
 pub fn techniques_of(steps: &[wbird::OperationStep]) -> Vec<String> {
     steps.iter().filter(|s| backends::find(&s.ability).is_some()).map(|s| s.ability.clone()).collect()
 }
@@ -576,6 +713,55 @@ fn facts_dto(facts: &FactSet) -> FactsDto {
 }
 
 /// Full explanation of one candidate, from the library's own `candidate_detail`.
+/// The required params a step is still missing, each explained in plain language. Found by asking
+/// the backend to build its command and reading back the field it reports missing, one at a time,
+/// until the command would build — so it stays correct as backends change, with no second list to
+/// maintain. A backend with no `missing required param:` convention simply yields no needs.
+fn needs_for(ability: &str, params: &wbird::backends::AbilityParams) -> Vec<StepNeedDto> {
+    let Some(backend) = wbird::backends::find(ability) else {
+        return vec![];
+    };
+    let mut probe = params.clone();
+    let mut needs = vec![];
+    for _ in 0..16 {
+        match backend.build_command(&probe) {
+            Ok(_) => break,
+            Err(e) => {
+                let Some(field) = e.strip_prefix("missing required param: ") else { break };
+                let field = field.trim().to_string();
+                if field.is_empty() || needs.iter().any(|n: &StepNeedDto| n.field == field) {
+                    break;
+                }
+                let (human, hint) = explain_need(ability, &field);
+                probe = probe.with(&field, "__probe__");
+                needs.push(StepNeedDto { field, human, hint });
+            }
+        }
+    }
+    needs
+}
+
+/// Plain-language "(what it is, where it comes from)" for a missing param. Keyed on the field name,
+/// with a couple of backend-specific overrides. The fallback still names the field, never a bare id.
+fn explain_need(ability: &str, field: &str) -> (String, String) {
+    let (human, hint) = match field {
+        "username" => ("the account to log in as", "a username a cred-check or dump turned up — none on file yet, so run one first or type one"),
+        "password" => ("that account's password", "from a crack or dump; type it if you already have it"),
+        "hash" => ("that account's NTLM hash", "from a secretsdump step; paste the hash or crack it first"),
+        "hashfile" => ("a file of hashes to crack", "the file a dump wrote (e.g. ntds.dump)"),
+        "wordlist" => ("a wordlist to crack against", "a path like /usr/share/wordlists/rockyou.txt"),
+        "module" => ("the Metasploit module to run", "pick one matching an exploit candidate found for this service (searchsploit/nuclei)"),
+        "input_vba" | "input_shellcode" | "input" => ("the payload file to work on", "your own generated payload (.vba / .bin), not a target fact"),
+        "proxy_host" => ("your redirector / attacker IP for the tunnel", "your own host, not a target"),
+        "query" => ("the product to search exploits for", "normally auto-filled from the service — type it if the service wasn't fingerprinted"),
+        "target" | "rhosts" | "rhost" => ("the target host", "normally auto-filled from the step's host"),
+        "domain" => ("the Active Directory domain", "from AD recon, e.g. corp.local"),
+        "dc" | "dc_ip" => ("the domain controller", "the DC's host or IP from recon"),
+        _ => return (format!("a value for \"{field}\""), format!("{ability} needs this before it can run; set it in the knobs")),
+    };
+    (human.to_string(), hint.to_string())
+}
+
 pub fn candidate_detail_dto(view: &Loaded, index: usize) -> Result<CandidateDetailDto, String> {
     let masker = IdMasker::new(&view.facts);
     let front = pareto_front(&view.app.candidates);
@@ -615,6 +801,7 @@ pub fn candidate_detail_dto(view: &Loaded, index: usize) -> Result<CandidateDeta
                 rationale: s.rationale.clone(),
                 choke: is_choke,
                 fire: fire::evaluate(view, index, s.index, false).dto,
+                needs: needs_for(&s.ability, &s.params),
             }
         })
         .collect();
@@ -1139,5 +1326,88 @@ mod tests {
         assert_eq!(cap_from_ipc(None), DEFAULT_MAX_CANDIDATES);
         assert_eq!(cap_from_ipc(Some(0)), usize::MAX);
         assert_eq!(cap_from_ipc(Some(25)), 25);
+    }
+
+    #[test]
+    fn needs_explains_each_missing_param_in_plain_language() {
+        use wbird::backends::AbilityParams;
+        // netexec has target + username + password; supply only the target.
+        let p = AbilityParams::new().with("target", "10.10.11.5");
+        let needs = needs_for("netexec_smb_auth_check", &p);
+        let fields: Vec<&str> = needs.iter().map(|n| n.field.as_str()).collect();
+        assert!(fields.contains(&"username") && fields.contains(&"password"), "both still-missing params are reported: {fields:?}");
+        assert!(!fields.contains(&"target"), "a param already set is not a need");
+        for n in &needs {
+            assert!(!n.human.is_empty() && !n.hint.is_empty(), "each need is explained, not a bare id");
+            assert!(!n.human.contains("missing required param"), "no raw backend error leaks into the human text");
+        }
+    }
+
+    #[test]
+    fn a_fully_specified_step_reports_no_needs() {
+        use wbird::backends::AbilityParams;
+        let p = AbilityParams::new().with("query", "nginx 1.4.0");
+        assert!(needs_for("searchsploit_lookup", &p).is_empty(), "searchsploit with a query is ready");
+    }
+
+    #[test]
+    fn an_unknown_field_still_gets_a_plain_explanation_not_a_bare_id() {
+        let (human, hint) = explain_need("some_tool", "weird_field");
+        assert!(human.contains("weird_field") && !hint.is_empty());
+    }
+
+    #[test]
+    fn cve_rank_and_node_host_parse_as_expected() {
+        assert!(cve_rank("CVE-2024-0001") > cve_rank("CVE-2021-99999"), "newer year ranks higher");
+        assert_eq!(cve_rank("not-a-cve"), 0);
+        assert_eq!(node_host("target:10.10.11.5").as_deref(), Some("10.10.11.5"));
+        assert_eq!(node_host("service:10.10.11.5:443:tcp").as_deref(), Some("10.10.11.5"));
+        assert_eq!(node_host("hypothetical:escalation:10.10.11.5").as_deref(), Some("10.10.11.5"));
+        assert_eq!(node_host("cred:10.10.11.5:admin:pw"), None, "non-path nodes yield no host");
+    }
+
+    /// A store (with the findings table) holding one authorized target, an open http service, and one
+    /// nuclei finding carrying a CVE — enough for the planner to produce a candidate on that host.
+    fn store_with_a_cve_finding(path: &str) {
+        let c = Connection::open(path).unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        c.execute_batch("CREATE TABLE findings(target_id INTEGER NOT NULL, source TEXT NOT NULL, ref TEXT NOT NULL, name TEXT, cve TEXT, severity TEXT, port INTEGER, proto TEXT, service TEXT, source_rule TEXT, evidence TEXT, last_seen INTEGER NOT NULL, PRIMARY KEY(target_id,source,ref));").unwrap();
+        c.execute("INSERT INTO engagements(id,label,created,last_touched) VALUES (1,'lab',100,100)", []).unwrap();
+        c.execute("INSERT INTO targets(id,engagement_id,host,authorized_at) VALUES (1,1,'10.10.11.5',1700000000)", []).unwrap();
+        c.execute("INSERT INTO services(target_id,port,proto,state,canon,product,version) VALUES (1,443,'tcp','open','https','nginx','1.20')", []).unwrap();
+        c.execute("INSERT INTO findings(target_id,source,ref,name,cve,severity,port,proto,source_rule,evidence,last_seen) VALUES (1,'nuclei','CVE-2021-23017','nginx off-by-one','CVE-2021-23017','high',443,'tcp','wbird:nuclei_scan','ev',1)", []).unwrap();
+    }
+
+    #[test]
+    fn candidate_intel_reflects_kev_epss_for_the_hosts_findings() {
+        let s = Scratch::new("intel-rank");
+        store_with_a_cve_finding(&s.path());
+        let (_boot, view) = load(&req(&s.path(), Some(1)));
+        let view = view.unwrap();
+
+        // seed the intel cache: CVE-2021-23017 is on KEV with a 0.42 EPSS score
+        let intel = wbird::intel::Intel::in_memory().unwrap();
+        intel.cache.replace_kev(&[wbird::intel::Kev { cve: "CVE-2021-23017".into(), date_added: "2022-01-01".into(), known_ransomware: false }], "marker", 0).unwrap();
+        intel.cache.replace_epss(&[wbird::intel::Epss { cve: "CVE-2021-23017".into(), score: 0.42, percentile: 0.9, model_date: "2026-01-01".into() }], 0).unwrap();
+
+        // at least one candidate touches 10.10.11.5 and should carry the finding's intel
+        let hit = view.app.candidates.iter().find_map(|c| candidate_intel(&view, &intel, c)).expect("a candidate with intel");
+        assert!(hit.kev, "the CVE is on KEV");
+        assert!((hit.epss - 0.42).abs() < 1e-9, "epss carried through");
+        assert!(hit.exploitability > 0.6, "kev floor + epss, got {}", hit.exploitability);
+        assert_eq!(hit.top_cve, "CVE-2021-23017");
+        assert_eq!(hit.newest_cve, "CVE-2021-23017");
+        assert_eq!(hit.cve_count, 1);
+    }
+
+    #[test]
+    fn candidate_intel_is_none_without_a_cve_finding() {
+        // the two-engagement store has no findings table at all -> no intel
+        let s = Scratch::new("intel-none");
+        two_engagement_store(&s.path());
+        let (_boot, view) = load(&req(&s.path(), Some(2)));
+        let view = view.unwrap();
+        let intel = wbird::intel::Intel::in_memory().unwrap();
+        assert!(view.app.candidates.iter().all(|c| candidate_intel(&view, &intel, c).is_none()));
     }
 }

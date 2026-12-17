@@ -78,6 +78,11 @@ CREATE TABLE access_levels(
     port INTEGER, proto TEXT, service TEXT, evidence TEXT, last_seen INTEGER,
     PRIMARY KEY(target_id, principal, level)
 );
+CREATE TABLE findings(
+    target_id INTEGER NOT NULL, source TEXT NOT NULL, ref TEXT NOT NULL, name TEXT, cve TEXT,
+    severity TEXT, port INTEGER, proto TEXT, service TEXT, source_rule TEXT, evidence TEXT, last_seen INTEGER NOT NULL,
+    PRIMARY KEY(target_id, source, ref)
+);
 ";
 
 pub fn add_engagement(conn: &Connection, id: i64, label: &str, last_touched: i64) {
@@ -92,6 +97,17 @@ pub fn add_engagement(conn: &Connection, id: i64, label: &str, last_touched: i64
 pub fn add_target(conn: &Connection, engagement_id: i64, host: &str) -> i64 {
     conn.execute("INSERT INTO targets(engagement_id, host) VALUES (?1, ?2)", params![engagement_id, host])
         .expect("insert target");
+    conn.last_insert_rowid()
+}
+
+/// Inserts a target with `authorized_at` set, so write-back (`record_facts`) accepts it. Returns
+/// its `targets.id`.
+pub fn add_authorized_target(conn: &Connection, engagement_id: i64, host: &str) -> i64 {
+    conn.execute(
+        "INSERT INTO targets(engagement_id, host, authorized_at) VALUES (?1, ?2, 1700000000)",
+        params![engagement_id, host],
+    )
+    .expect("insert authorized target");
     conn.last_insert_rowid()
 }
 

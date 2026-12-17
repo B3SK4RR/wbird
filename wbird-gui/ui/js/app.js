@@ -45,6 +45,7 @@ export const state = {
   log: [],
   sort: "cost",
   paretoOnly: false,
+  exploitedOnly: false,
   cap: "default",
   draftFrom: "",
   draftTo: "",
@@ -1186,6 +1187,10 @@ document.addEventListener("change", (event) => {
       break;
     case "pareto":
       state.paretoOnly = el.checked;
+      renderView();
+      break;
+    case "intelfilter":
+      state.exploitedOnly = el.checked;
       renderView();
       break;
     case "cap":

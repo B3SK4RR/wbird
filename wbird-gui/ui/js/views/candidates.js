@@ -11,7 +11,7 @@ import { actionBarHtml } from "./actionbar.js";
 
 const BLAST_TITLE = "How far this move could reach beyond its target if it goes wrong — a crash, a lockout, a real phishing recipient. 0 is contained, 1 is far-reaching.";
 
-const SORTS = [["cost", "Effort"], ["risk", "Noise"], ["rev", "Can undo"], ["blast", "Collateral"]];
+const SORTS = [["cost", "Effort"], ["risk", "Noise"], ["rev", "Can undo"], ["blast", "Collateral"], ["exploited", "Actively exploited"], ["epss", "Probability"], ["cve", "Newest CVE"]];
 const CAPS = [["default", "50 (default)"], ["25", "25"], ["200", "200"], ["all", "all"]];
 
 /* ---------- folding: group candidates into routes by their tier signature ---------- */
@@ -92,10 +92,58 @@ function foldRoutes(candidates) {
       sig, group, creed, name, blurb, tiers,
       words: (creed.technique_abilities ?? []).map((ab, i) => roleWord(ab, creed.technique_categories[i])),
       moves: (creed.technique_abilities ?? []).length,
+      intel: routeIntel(group),
     });
   }
   routes.sort((a, b) => a.creed.total_cost - b.creed.total_cost);
   return routes;
+}
+
+/** The best vuln-intel across a route's interchangeable candidates (highest exploitability,
+ *  any-KEV, highest EPSS, newest CVE). Null when none of them carry a CVE finding. */
+function routeIntel(group) {
+  let best = null;
+  for (const c of group) {
+    const x = c.intel;
+    if (!x) continue;
+    best = best ?? { exploitability: 0, kev: false, ransomware: false, epss: 0, poc: false, top_cve: "", newest_cve: "", newest_rank: -1 };
+    if (x.exploitability >= best.exploitability) { best.exploitability = x.exploitability; best.top_cve = x.top_cve; }
+    best.kev = best.kev || x.kev;
+    best.ransomware = best.ransomware || x.ransomware;
+    best.epss = Math.max(best.epss, x.epss);
+    best.poc = best.poc || x.poc;
+    if (x.newest_rank >= best.newest_rank) { best.newest_rank = x.newest_rank; best.newest_cve = x.newest_cve; }
+  }
+  return best;
+}
+
+/** Sort key the operator picked (SORTS). Intel modes fall back to effort when intel is absent so
+ *  the list never collapses to a random order on a store with no findings yet. */
+function sortRoutes(routes, key) {
+  const expl = (r) => (r.intel ? (r.intel.kev ? 1000 : 0) + r.intel.exploitability : -1);
+  const byCost = (a, b) => a.creed.total_cost - b.creed.total_cost;
+  const cmp = {
+    cost: byCost,
+    risk: (a, b) => a.creed.total_detection_risk - b.creed.total_detection_risk || byCost(a, b),
+    rev: (a, b) => b.creed.min_reversibility - a.creed.min_reversibility || byCost(a, b),
+    blast: (a, b) => a.creed.total_blast_radius - b.creed.total_blast_radius || byCost(a, b),
+    exploited: (a, b) => expl(b) - expl(a) || byCost(a, b),
+    epss: (a, b) => (b.intel?.epss ?? -1) - (a.intel?.epss ?? -1) || byCost(a, b),
+    cve: (a, b) => (b.intel?.newest_rank ?? -1) - (a.intel?.newest_rank ?? -1) || byCost(a, b),
+  }[key] ?? byCost;
+  return routes.slice().sort(cmp);
+}
+
+/** The KEV/EPSS/newest-CVE chips shown on a route card. */
+function intelBadges(ix) {
+  if (!ix) return "";
+  const b = [];
+  if (ix.kev) b.push(`<span class="ib kev" title="on CISA KEV — exploited in the wild">⚠ exploited</span>`);
+  if (ix.ransomware) b.push(`<span class="ib ran" title="linked to known ransomware">ransomware</span>`);
+  if (ix.epss > 0) b.push(`<span class="ib epss" title="EPSS: chance of exploitation in 30 days">${Math.round(ix.epss * 100)}% likely</span>`);
+  if (ix.poc) b.push(`<span class="ib poc" title="public proof-of-concept exists">PoC</span>`);
+  if (ix.top_cve) b.push(`<span class="ib cve">${esc(ix.top_cve)}</span>`);
+  return b.length ? `<div class="route-intel">${b.join("")}</div>` : "";
 }
 
 /** The route a given candidate belongs to. */
@@ -145,17 +193,27 @@ function routeRow(route, i, selectedIndex, isCreedRoute) {
       <div class="route-nm">${esc(route.name)}${isCreedRoute ? ' <span class="creed-tag">the creed suggests</span>' : ""}</div>
       <div class="route-fl">${route.words.map((w) => esc(w)).join(' <i>→</i> ')}</div>
       <div class="route-meta">${noiseDot(c.total_detection_risk / Math.max(1, route.moves))}<span>effort <b>${num(c.total_cost)}</b></span><span>${plural(route.moves, "move")}</span></div>
+      ${intelBadges(route.intel)}
     </button>`;
 }
 
 function routesPanel(ctx, routes) {
   const { state } = ctx;
-  const body = routes.length
-    ? routes.map((r, i) => routeRow(r, i, state.selected, i === 0)).join("")
-    : `<p class="muted" style="padding:14px 12px">no way through yet — the trail's gone cold. check the dossier.</p>`;
+  const creedRoute = routes[0]; // cheapest overall — "the creed suggests", independent of display sort
+  let list = state.exploitedOnly ? routes.filter((r) => r.intel && r.intel.kev) : routes;
+  list = sortRoutes(list, state.sort);
+  const anyIntel = routes.some((r) => r.intel);
+  const body = list.length
+    ? list.map((r, i) => routeRow(r, i, state.selected, r === creedRoute)).join("")
+    : state.exploitedOnly
+      ? `<p class="muted" style="padding:14px 12px">no route touches an actively-exploited CVE yet. fire recon first, or clear the filter.</p>`
+      : `<p class="muted" style="padding:14px 12px">no way through yet — the trail's gone cold. check the dossier.</p>`;
+  const filter = anyIntel
+    ? `<label class="mini-toggle" title="only routes whose findings are on CISA KEV"><input type="checkbox" data-change="intelfilter"${state.exploitedOnly ? " checked" : ""}> exploited only</label>`
+    : `<span class="hint">pick a route</span>`;
   return `
     <div class="panel list-panel">
-      <div class="list-head"><span>ways in</span><span class="hint">pick a route</span></div>
+      <div class="list-head"><span>ways in</span>${filter}</div>
       <div class="cand-list" role="listbox" aria-label="Routes">${body}</div>
     </div>`;
 }
@@ -227,6 +285,17 @@ function fireBlock(step, detail, ctx) {
   const here = f && f.candidate === detail.index && f.step === step.index ? f : null;
 
   if (!gate.fire_offered) {
+    if (step.needs && step.needs.length) {
+      const items = step.needs.map((n) =>
+        `<li><b>${esc(n.human)}</b> <span class="need-field">(${esc(n.field)})</span><span class="need-hint">${esc(n.hint)}</span></li>`
+      ).join("");
+      return `
+        <div class="fire dry needs" role="note">
+          <span class="badge">needs ${step.needs.length} thing${step.needs.length > 1 ? "s" : ""} first</span>
+          <ul class="needs-list">${items}</ul>
+          <span class="faint">set these in “the numbers &amp; the knobs” below, or run the move that produces them first — then this one can fire.</span>
+        </div>`;
+    }
     return `<div class="fire dry" role="note"><span class="badge">dry run only</span><span class="faint">${esc(gate.reason)}</span></div>`;
   }
   const hosts = esc(gate.hosts.join(", "));

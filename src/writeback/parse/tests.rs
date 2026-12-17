@@ -195,26 +195,77 @@ fn secretsdump_duplicate_line_is_recorded_once() {
 // ---------- nuclei ----------
 
 #[test]
-fn nuclei_findings_are_counted_but_never_recorded() {
-    let out = "[tech-detect:apache] [http] [info] https://10.10.11.5:443\n[missing-header] [http] [low] https://10.10.11.5:443/\n";
+fn nuclei_findings_become_findings_with_host_port_and_cve() {
+    let out = "[CVE-2021-23017] [dns] [high] https://10.10.11.5:443\n[tech-detect:apache] [http] [info] https://10.10.11.5:443/\n";
     let argv = words("nuclei -u https://10.10.11.5:443 -as -severity medium,high,critical -silent");
     let p = parse_output("nuclei_scan", &argv, out).unwrap();
-    assert!(p.facts.is_empty(), "a nuclei finding has no table in Amban's fact store");
-    assert!(p.note.contains("2 finding(s)"), "{}", p.note);
+    assert_eq!(p.host, "10.10.11.5", "the bare host is pulled from the -u url, not the whole url");
+    assert_eq!(p.facts.len(), 2);
+    match &p.facts[0] {
+        NewFact::Finding { source, r#ref, cve, severity, port, proto, .. } => {
+            assert_eq!(source, "nuclei");
+            assert_eq!(r#ref, "CVE-2021-23017");
+            assert_eq!(cve.as_deref(), Some("CVE-2021-23017"), "a CVE template id becomes the finding's cve");
+            assert_eq!(severity, "high");
+            assert_eq!(*port, Some(443));
+            assert_eq!(proto.as_deref(), Some("tcp"));
+        }
+        other => panic!("expected a finding, got {other:?}"),
+    }
+    match &p.facts[1] {
+        NewFact::Finding { cve, r#ref, .. } => {
+            assert_eq!(cve, &None, "a non-CVE template id carries no cve");
+            assert_eq!(r#ref, "tech-detect:apache");
+        }
+        other => panic!("expected a finding, got {other:?}"),
+    }
 }
 
 #[test]
-fn nuclei_non_finding_lines_are_not_counted() {
+fn nuclei_non_finding_lines_yield_no_facts() {
     let argv = words("nuclei -u https://10.10.11.5:443 -silent");
     let p = parse_output("nuclei_scan", &argv, "[INF] Current nuclei version\n\n").unwrap();
-    assert!(p.note.contains("0 finding(s)"), "{}", p.note);
+    assert!(p.facts.is_empty());
+    assert!(p.note.contains("no findings"), "{}", p.note);
+}
+
+// ---------- searchsploit ----------
+
+#[test]
+fn searchsploit_json_becomes_exploit_candidate_findings() {
+    let out = r#"{"SEARCH":"nginx","RESULTS_EXPLOIT":[
+        {"Title":"Nginx (Debian) - 'logrotate' Local Privilege Escalation","EDB-ID":"40768","Path":"/x/40768.sh","Codes":"CVE-2016-1247"},
+        {"Title":"Nginx 1.4.0 - Remote Overflow","EDB-ID":"32277","Path":"/x/32277.txt","Codes":""}
+    ],"RESULTS_SHELLCODE":[]}"#;
+    let p = parse_output("searchsploit_lookup", &words("searchsploit -j nginx"), out).unwrap();
+    assert!(p.host.is_empty(), "searchsploit names no host; the caller supplies the step's host");
+    assert_eq!(p.facts.len(), 2);
+    match &p.facts[0] {
+        NewFact::Finding { source, r#ref, name, cve, .. } => {
+            assert_eq!(source, "searchsploit");
+            assert_eq!(r#ref, "EDB-40768", "the stable ref is the EDB id");
+            assert!(name.contains("logrotate"), "full untruncated title: {name}");
+            assert_eq!(cve.as_deref(), Some("CVE-2016-1247"));
+        }
+        other => panic!("expected a finding, got {other:?}"),
+    }
+    match &p.facts[1] {
+        NewFact::Finding { cve, .. } => assert_eq!(cve, &None, "empty Codes -> no cve"),
+        other => panic!("expected a finding, got {other:?}"),
+    }
+}
+
+#[test]
+fn searchsploit_handles_garbage_output_without_panicking() {
+    let p = parse_output("searchsploit_lookup", &words("searchsploit -j nginx"), "not json at all").unwrap();
+    assert!(p.facts.is_empty());
 }
 
 // ---------- other backends ----------
 
 #[test]
 fn backends_without_a_parser_return_none() {
-    for id in ["evilclippy_stomp", "evilginx2_launch", "gophish_launch_campaign", "hashcat_crack", "ligolo_agent_connect", "phishery_inject", "scarecrow_loader", "searchsploit_lookup", "set_spearphish", "shellforge_mutate", "report_export", "bloodhound_rusthound_collect"] {
+    for id in ["evilclippy_stomp", "evilginx2_launch", "gophish_launch_campaign", "hashcat_crack", "ligolo_agent_connect", "phishery_inject", "scarecrow_loader", "set_spearphish", "shellforge_mutate", "report_export", "bloodhound_rusthound_collect"] {
         assert!(parse_output(id, &[], "anything at all").is_none(), "{id}");
     }
 }
