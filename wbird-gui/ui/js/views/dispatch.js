@@ -8,18 +8,18 @@ const KIND = {
   built: { label: "built", cls: "" },
   refused: { label: "refused", cls: "warn" },
   started: { label: "started", cls: "accent" },
-  finished: { label: "succeeded", cls: "accent" },
-  error: { label: "failed", cls: "danger" },
+  finished: { label: "landed", cls: "accent" },
+  error: { label: "missed", cls: "danger" },
 };
 
 function where(e) {
   if (e.candidate == null) return "";
-  return `candidate #${e.candidate + 1} · step ${e.step + 1}`;
+  return `way in #${e.candidate + 1} · move ${e.step + 1}`;
 }
 
 function entry(e, i) {
   const kind = KIND[e.kind] ?? { label: e.kind, cls: "" };
-  const hosts = e.hosts?.length ? e.hosts.join(", ") : "no host";
+  const hosts = e.hosts?.length ? e.hosts.join(", ") : "no mark";
   const live = e.kind === "started" || e.kind === "finished" || e.kind === "error";
   // Red only for a record that stopped something: a refusal, a failure, or a fired command that exited non-zero.
   const bad = e.kind === "refused" || e.kind === "error" || (e.kind === "finished" && !e.ok);
@@ -37,7 +37,7 @@ function entry(e, i) {
         <span class="time">${clock(e.at)}</span>
         <span class="badge ${kind.cls}">${esc(kind.label)}</span>
         <span class="ability">${esc(e.ability || "-")}</span>
-        <span class="badge ${e.authorized ? "accent" : "warn"}" title="Whether every host was authorized in Amban at this moment">${e.authorized ? "authorized" : "not authorized"}</span>
+        <span class="badge ${e.authorized ? "accent" : "warn"}" title="whether every mark was cleared in Amban at this moment">${e.authorized ? "cleared" : "not cleared"}</span>
         ${exit}
         ${pid}
         <span class="faint">${esc(hosts)}</span>
@@ -53,19 +53,19 @@ function entry(e, i) {
 export function render(ctx) {
   const log = ctx.state.log;
   const body = log.length === 0
-    ? `<div class="state" style="padding:24px"><div class="muted">Nothing has been recorded yet. Build a command line, or arm and confirm a fire on an authorized technique.</div></div>`
+    ? `<div class="state" style="padding:24px"><div class="muted">nothing on record yet. build a command, or arm and confirm a fire on a cleared move. this is the way.</div></div>`
     : log.map(entry).join("");
   return `
     <div class="log-layout">
       <div class="notice">
         <span class="glyph">i</span>
-        <span>Every build, refusal and fire is appended to the audit log, newest first. Entries cannot be cleared or
-        edited from this window. The log file is <b>WBIRD_AUDIT_LOG</b>, or <b>~/.local/share/wbird/dispatch-audit.jsonl</b> by default.</span>
+        <span>every build, refusal and fire gets written to the fire log, newest first. nothing here can be wiped or
+        edited from this window. the log file is <b>WBIRD_AUDIT_LOG</b>, or <b>~/.local/share/wbird/dispatch-audit.jsonl</b> by default.</span>
       </div>
       <section class="panel" style="flex:1;display:flex;flex-direction:column;min-height:0;overflow:hidden">
         <div class="panel-head">
-          <span class="panel-title">Audit log</span>
-          <span class="count-pill">${plural(log.length, "record", "records")}</span>
+          <span class="panel-title">fire log</span>
+          <span class="count-pill">${plural(log.length, "shot on record", "shots on record")}</span>
           <span class="spacer"></span>
           <span class="faint">append-only</span>
         </div>
