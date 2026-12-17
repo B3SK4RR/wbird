@@ -39,6 +39,42 @@ fn main() {
         return;
     }
 
+    if args.orchestrate {
+        use wbird::orchestrate::{orchestrate, ProcessExecutor, SafetyPolicy, StopReason};
+        match orchestrate(&args.db_path, args.engagement, &SafetyPolicy::default(), &ProcessExecutor) {
+            Ok(report) => {
+                println!("wbird orchestrate — autonomous safe-recon loop ({} pass(es))\n", report.iterations);
+                if report.actions.is_empty() {
+                    println!("  no action was auto-fired.");
+                } else {
+                    println!("  ran {} action(s):", report.actions.len());
+                    for a in &report.actions {
+                        let code = a.exit_code.map(|c| c.to_string()).unwrap_or_else(|| "killed".into());
+                        println!("    [exit {code}] {} on {} — {}", a.ability, a.host, a.note);
+                        println!("        $ {}", a.command);
+                    }
+                }
+                if !report.blocked.is_empty() {
+                    println!("\n  operator queue ({} action(s) need you):", report.blocked.len());
+                    for b in &report.blocked {
+                        println!("    {} on {} — {}", b.ability, b.host, b.reason);
+                    }
+                }
+                let why = match report.stop {
+                    StopReason::Fixpoint => "safe frontier drained",
+                    StopReason::MaxIterations => "hit the iteration budget",
+                    StopReason::NothingFireable => "nothing was auto-fireable",
+                };
+                println!("\n  stopped: {why}.");
+            }
+            Err(e) => {
+                eprintln!("wbird: {e}");
+                exit(1);
+            }
+        }
+        return;
+    }
+
     let opts = SessionOptions {
         engagement: args.engagement,
         from: args.from,

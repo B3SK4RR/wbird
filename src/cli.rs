@@ -16,6 +16,8 @@ pub struct Args {
     pub max_candidates: usize,
     /// `--export-bloodhound <out.json>`: write the attack graph as a BloodHound OpenGraph file and exit.
     pub export_bloodhound: Option<String>,
+    /// `--orchestrate`: run the autonomous safe-recon loop instead of the interactive planner.
+    pub orchestrate: bool,
 }
 
 /// Parses everything after the program name. The fact-store path may appear anywhere among the
@@ -29,6 +31,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(argv: I) -> Result<Args, Strin
     let mut engagement = None;
     let mut max_candidates = DEFAULT_MAX_CANDIDATES;
     let mut export_bloodhound = None;
+    let mut orchestrate = false;
 
     let mut iter = argv.into_iter();
     while let Some(arg) = iter.next() {
@@ -36,6 +39,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(argv: I) -> Result<Args, Strin
             "--from" => from = iter.next(),
             "--to" => to = iter.next(),
             "--demo" => demo = true,
+            "--orchestrate" => orchestrate = true,
             "--export-bloodhound" => {
                 export_bloodhound = Some(iter.next().ok_or("--export-bloodhound needs an output file path")?);
             }
@@ -63,6 +67,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(argv: I) -> Result<Args, Strin
         engagement,
         max_candidates,
         export_bloodhound,
+        orchestrate,
     })
 }
 
