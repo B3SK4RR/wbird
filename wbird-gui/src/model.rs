@@ -139,6 +139,35 @@ pub struct CandidateDto {
     pub technique_categories: Vec<&'static str>,
     /// Node labels along the chain: the start, then the node each step reaches.
     pub chain: Vec<String>,
+    /// Vulnerability intelligence for the CVEs this candidate's findings carry, or `null` when it
+    /// has no CVE-bearing finding yet (nothing fired, or the hits had no CVE). Drives the KEV /
+    /// actively-exploited / newest-CVE / probability ranking and filtering in the GUI.
+    pub intel: Option<CandidateIntelDto>,
+}
+
+/// Fused vulnerability intelligence for one candidate, aggregated over the CVEs of the findings on
+/// the hosts it touches. All of it comes from the local intel cache (CISA KEV + EPSS + PoC refs);
+/// when the cache is empty the CVE ids still populate `top_cve`/`newest_cve`, with zero scores.
+#[derive(Serialize)]
+pub struct CandidateIntelDto {
+    /// Highest fused exploitability (0..1) among this candidate's CVEs.
+    pub exploitability: f64,
+    /// Any CVE is on CISA KEV (known exploited in the wild).
+    pub kev: bool,
+    /// Any KEV entry is flagged known-ransomware.
+    pub ransomware: bool,
+    /// Highest EPSS probability (0..1) among this candidate's CVEs.
+    pub epss: f64,
+    /// Any CVE has a public PoC reference.
+    pub poc: bool,
+    /// The CVE driving the highest exploitability (for display).
+    pub top_cve: String,
+    /// The most recent CVE id (by year then number).
+    pub newest_cve: String,
+    /// Numeric rank of `newest_cve` (year*1_000_000 + number) for the "newest" sort.
+    pub newest_rank: i64,
+    /// How many distinct CVEs this candidate's findings carry.
+    pub cve_count: usize,
 }
 
 #[derive(Serialize)]
@@ -453,6 +482,9 @@ fn session_dto(view: &Loaded) -> SessionDto {
     };
 
     let front = pareto_front(&view.app.candidates);
+    // Open the intel sidecar (CISA KEV + EPSS + PoC) next to the fact store, read-only and
+    // best-effort: if it isn't there or won't open, candidates simply carry no intel.
+    let intel = wbird::intel::Intel::open(&wbird::intel::default_db_path(std::path::Path::new(&view.db_path))).ok();
     let candidates: Vec<CandidateDto> = view
         .app
         .candidates
@@ -472,6 +504,7 @@ fn session_dto(view: &Loaded) -> SessionDto {
             technique_abilities: technique_abilities_of(&c.steps),
             technique_categories: technique_categories_of(&c.steps),
             chain: chain_labels(&view.graph, c, &masker),
+            intel: intel.as_ref().and_then(|i| candidate_intel(view, i, c)),
         })
         .collect();
 
@@ -501,6 +534,96 @@ fn session_dto(view: &Loaded) -> SessionDto {
 }
 
 /// The ability ids that resolve to a registered backend. Observed-fact edges are not techniques.
+/// The host a candidate-path node id refers to (`target:`, `service:`, `hypothetical:<tier>:`).
+/// Splitting a `service:` id from the right keeps an IPv6 host intact. Other node kinds yield None.
+fn node_host(id: &str) -> Option<String> {
+    if let Some(h) = id.strip_prefix("target:") {
+        return (!h.is_empty()).then(|| h.to_string());
+    }
+    if let Some(rest) = id.strip_prefix("service:") {
+        let mut p = rest.rsplitn(3, ':');
+        let _proto = p.next()?;
+        let _port = p.next()?;
+        let host = p.next()?;
+        return (!host.is_empty()).then(|| host.to_string());
+    }
+    if let Some(rest) = id.strip_prefix("hypothetical:") {
+        let (_tier, host) = rest.split_once(':')?;
+        return (!host.is_empty()).then(|| host.to_string());
+    }
+    None
+}
+
+/// Sort key for "newest CVE": `CVE-YYYY-NNNN` -> year*1_000_000 + number. Non-CVE ids rank 0.
+fn cve_rank(cve: &str) -> i64 {
+    let Some(rest) = cve.strip_prefix("CVE-") else { return 0 };
+    let Some((year, num)) = rest.split_once('-') else { return 0 };
+    match (year.parse::<i64>(), num.parse::<i64>()) {
+        (Ok(y), Ok(n)) => y * 1_000_000 + n.min(999_999),
+        _ => 0,
+    }
+}
+
+/// Aggregates intel over the CVEs of the findings on the hosts a candidate touches. Returns None
+/// when the candidate has no CVE-bearing finding (so the GUI shows no intel for it).
+fn candidate_intel(view: &Loaded, intel: &wbird::intel::Intel, cand: &Operation) -> Option<CandidateIntelDto> {
+    use std::collections::{BTreeSet, HashMap, HashSet};
+    let mut hosts: HashSet<String> = HashSet::new();
+    for s in &cand.steps {
+        if let Some(h) = node_host(&s.from) {
+            hosts.insert(h);
+        }
+        if let Some(h) = node_host(&s.to) {
+            hosts.insert(h);
+        }
+    }
+    let id_host: HashMap<i64, &str> = view.facts.targets.iter().map(|t| (t.id, t.host.as_str())).collect();
+    let mut cves: BTreeSet<String> = BTreeSet::new();
+    for f in &view.facts.findings {
+        if let (Some(host), Some(cve)) = (id_host.get(&f.target_id), f.cve.as_deref()) {
+            if hosts.contains(*host) && !cve.is_empty() {
+                cves.insert(cve.to_ascii_uppercase());
+            }
+        }
+    }
+    if cves.is_empty() {
+        return None;
+    }
+    let (mut exploitability, mut kev, mut ransomware, mut epss, mut poc) = (0.0_f64, false, false, 0.0_f64, false);
+    let (mut top_cve, mut newest_cve, mut newest_rank) = (String::new(), String::new(), -1_i64);
+    for cve in &cves {
+        let e = intel.enrich(cve);
+        if e.exploitability >= exploitability || top_cve.is_empty() {
+            exploitability = e.exploitability;
+            top_cve = cve.clone();
+        }
+        if let Some(k) = &e.kev {
+            kev = true;
+            ransomware |= k.known_ransomware;
+        }
+        if let Some(ep) = &e.epss {
+            epss = epss.max(ep.score);
+        }
+        poc |= !e.pocs.is_empty();
+        let r = cve_rank(cve);
+        if r > newest_rank {
+            newest_rank = r;
+            newest_cve = cve.clone();
+        }
+    }
+    Some(CandidateIntelDto {
+        exploitability,
+        kev,
+        ransomware,
+        epss,
+        poc,
+        top_cve,
+        newest_cve,
+        newest_rank: newest_rank.max(0),
+        cve_count: cves.len(),
+    })
+}
+
 pub fn techniques_of(steps: &[wbird::OperationStep]) -> Vec<String> {
     steps.iter().filter(|s| backends::find(&s.ability).is_some()).map(|s| s.ability.clone()).collect()
 }
@@ -1231,5 +1354,60 @@ mod tests {
     fn an_unknown_field_still_gets_a_plain_explanation_not_a_bare_id() {
         let (human, hint) = explain_need("some_tool", "weird_field");
         assert!(human.contains("weird_field") && !hint.is_empty());
+    }
+
+    #[test]
+    fn cve_rank_and_node_host_parse_as_expected() {
+        assert!(cve_rank("CVE-2024-0001") > cve_rank("CVE-2021-99999"), "newer year ranks higher");
+        assert_eq!(cve_rank("not-a-cve"), 0);
+        assert_eq!(node_host("target:10.10.11.5").as_deref(), Some("10.10.11.5"));
+        assert_eq!(node_host("service:10.10.11.5:443:tcp").as_deref(), Some("10.10.11.5"));
+        assert_eq!(node_host("hypothetical:escalation:10.10.11.5").as_deref(), Some("10.10.11.5"));
+        assert_eq!(node_host("cred:10.10.11.5:admin:pw"), None, "non-path nodes yield no host");
+    }
+
+    /// A store (with the findings table) holding one authorized target, an open http service, and one
+    /// nuclei finding carrying a CVE — enough for the planner to produce a candidate on that host.
+    fn store_with_a_cve_finding(path: &str) {
+        let c = Connection::open(path).unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        c.execute_batch("CREATE TABLE findings(target_id INTEGER NOT NULL, source TEXT NOT NULL, ref TEXT NOT NULL, name TEXT, cve TEXT, severity TEXT, port INTEGER, proto TEXT, service TEXT, source_rule TEXT, evidence TEXT, last_seen INTEGER NOT NULL, PRIMARY KEY(target_id,source,ref));").unwrap();
+        c.execute("INSERT INTO engagements(id,label,created,last_touched) VALUES (1,'lab',100,100)", []).unwrap();
+        c.execute("INSERT INTO targets(id,engagement_id,host,authorized_at) VALUES (1,1,'10.10.11.5',1700000000)", []).unwrap();
+        c.execute("INSERT INTO services(target_id,port,proto,state,canon,product,version) VALUES (1,443,'tcp','open','https','nginx','1.20')", []).unwrap();
+        c.execute("INSERT INTO findings(target_id,source,ref,name,cve,severity,port,proto,source_rule,evidence,last_seen) VALUES (1,'nuclei','CVE-2021-23017','nginx off-by-one','CVE-2021-23017','high',443,'tcp','wbird:nuclei_scan','ev',1)", []).unwrap();
+    }
+
+    #[test]
+    fn candidate_intel_reflects_kev_epss_for_the_hosts_findings() {
+        let s = Scratch::new("intel-rank");
+        store_with_a_cve_finding(&s.path());
+        let (_boot, view) = load(&req(&s.path(), Some(1)));
+        let view = view.unwrap();
+
+        // seed the intel cache: CVE-2021-23017 is on KEV with a 0.42 EPSS score
+        let intel = wbird::intel::Intel::in_memory().unwrap();
+        intel.cache.replace_kev(&[wbird::intel::Kev { cve: "CVE-2021-23017".into(), date_added: "2022-01-01".into(), known_ransomware: false }], "marker", 0).unwrap();
+        intel.cache.replace_epss(&[wbird::intel::Epss { cve: "CVE-2021-23017".into(), score: 0.42, percentile: 0.9, model_date: "2026-01-01".into() }], 0).unwrap();
+
+        // at least one candidate touches 10.10.11.5 and should carry the finding's intel
+        let hit = view.app.candidates.iter().find_map(|c| candidate_intel(&view, &intel, c)).expect("a candidate with intel");
+        assert!(hit.kev, "the CVE is on KEV");
+        assert!((hit.epss - 0.42).abs() < 1e-9, "epss carried through");
+        assert!(hit.exploitability > 0.6, "kev floor + epss, got {}", hit.exploitability);
+        assert_eq!(hit.top_cve, "CVE-2021-23017");
+        assert_eq!(hit.newest_cve, "CVE-2021-23017");
+        assert_eq!(hit.cve_count, 1);
+    }
+
+    #[test]
+    fn candidate_intel_is_none_without_a_cve_finding() {
+        // the two-engagement store has no findings table at all -> no intel
+        let s = Scratch::new("intel-none");
+        two_engagement_store(&s.path());
+        let (_boot, view) = load(&req(&s.path(), Some(2)));
+        let view = view.unwrap();
+        let intel = wbird::intel::Intel::in_memory().unwrap();
+        assert!(view.app.candidates.iter().all(|c| candidate_intel(&view, &intel, c).is_none()));
     }
 }

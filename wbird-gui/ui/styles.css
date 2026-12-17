@@ -817,6 +817,14 @@ html[data-titlebar="start"] [data-action="win-close"] { background: #ff5f57; }
 .route-fl i { color: var(--steel); font-style: normal; padding: 0 2px; }
 .route-meta { display: flex; align-items: center; gap: 15px; font-family: var(--mono); font-size: 11px; color: var(--text-3); }
 .route-meta b { color: var(--text); font-weight: 500; }
+.route-intel { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+.ib { font-family: var(--mono); font-size: 10px; letter-spacing: .02em; padding: 1px 6px; border-radius: 3px; border: 1px solid var(--line); color: var(--text-3); }
+.ib.kev { color: #d78787; border-color: #d78787; background: rgba(215,135,135,0.10); font-weight: 600; }
+.ib.ran { color: #d7af5f; border-color: #d7af5f; background: rgba(215,175,95,0.10); }
+.ib.epss { color: #87afd7; border-color: #87afd7; }
+.ib.poc { color: #87d7af; border-color: #87d7af; }
+.ib.cve { color: var(--text-2, var(--text-3)); }
+.mini-toggle { display: inline-flex; align-items: center; gap: 5px; font-family: var(--mono); font-size: 10px; letter-spacing: .04em; text-transform: none; color: var(--text-3); cursor: pointer; }
 .noise { display: inline-flex; align-items: center; gap: 6px; }
 .noise .bdot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); }
 .noise.quiet .bdot { background: var(--ok); }
