@@ -14,6 +14,20 @@ fn main() {
         }
     };
 
+    if let Some(out) = &args.export_bloodhound {
+        let res = wbird::load_engagement_from_sqlite(&args.db_path, args.engagement)
+            .map(|facts| wbird::FactGraph::from_facts(&facts))
+            .and_then(|g| wbird::bloodhound::export_to_files(&g, out));
+        match res {
+            Ok(line) => print!("{line}"),
+            Err(e) => {
+                eprintln!("wbird: {e}");
+                exit(1);
+            }
+        }
+        return;
+    }
+
     if args.demo {
         match run_demo(&args.db_path, args.engagement, args.max_candidates) {
             Ok(report) => print!("{report}"),

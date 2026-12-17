@@ -8,6 +8,7 @@
 //! crate directly and skip the terminal code entirely.
 
 pub mod backends;
+pub mod bloodhound;
 pub mod writeback;
 pub mod cli;
 pub mod coa;
