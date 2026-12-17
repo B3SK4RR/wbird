@@ -9,7 +9,7 @@ const MAX_ROWS = 400;
 function secretCell(row, revealed) {
   const value = revealed.get(row.id);
   if (value !== undefined) return esc(value);
-  return `<span class="secret masked" title="Hidden. Use Reveal secrets to show.">${esc(row.secret)}</span>`;
+  return `<span class="secret masked" title="kept hidden. reveal secrets to show it.">${esc(row.secret)}</span>`;
 }
 
 function table(headers, rows, emptyText) {
@@ -17,7 +17,7 @@ function table(headers, rows, emptyText) {
     return `<p class="muted" style="padding:14px 18px">${esc(emptyText)}</p>`;
   }
   const shown = rows.slice(0, MAX_ROWS);
-  const more = rows.length > MAX_ROWS ? `<p class="faint" style="padding:8px 12px">showing ${MAX_ROWS} of ${rows.length}</p>` : "";
+  const more = rows.length > MAX_ROWS ? `<p class="faint" style="padding:8px 12px">showing ${MAX_ROWS} of ${rows.length} — the rest stay in the dossier</p>` : "";
   return `
     <div class="table-scroll">
       <table>
@@ -61,8 +61,8 @@ function queryPanel(ctx) {
   } else if (state.queryResult) {
     const r = state.queryResult;
     const header = r.kind === "path"
-      ? `path, cost ${r.cost.toFixed(2)}, ${plural(r.nodes.length, "node")}`
-      : `${plural(r.nodes.length, "node")} of this kind`;
+      ? `trail found, effort ${r.cost.toFixed(2)}, ${plural(r.nodes.length, "node")}`
+      : `${plural(r.nodes.length, "node")} of this kind on record`;
     const items = r.nodes.slice(0, 200).map((n, i) => `
       <div class="route" style="margin:0;grid-template-columns:auto 1fr">
         <span class="faint">${r.kind === "path" ? String(i + 1).padStart(2, "0") : "·"}</span>
@@ -72,11 +72,11 @@ function queryPanel(ctx) {
   }
 
   return `
-    <section class="query-bar" aria-label="Query">
+    <section class="query-bar" aria-label="Ask the dossier">
       <input class="input" id="queryInput" type="text" spellcheck="false" autocomplete="off"
         value="${esc(state.queryDraft || state.query)}" placeholder="PATH FROM <id> TO <id>   or   NODES WHERE kind = <Kind>"
         data-draft="query" data-enter="run-query" aria-label="Query">
-      <button class="btn primary" type="button" data-action="run-query">Run query</button>
+      <button class="btn primary" type="button" data-action="run-query">ask the dossier</button>
       <div class="examples">${exampleButtons}</div>
       ${result ? `<div style="width:100%">${result}</div>` : ""}
     </section>`;
@@ -85,33 +85,33 @@ function queryPanel(ctx) {
 export function render(ctx) {
   const { session, state } = ctx;
   const f = session.facts;
-  const revealBtn = `<button class="btn small ghost" type="button" data-action="toggle-reveal">${state.reveal ? "Hide secrets" : "Reveal secrets"}</button>`;
+  const revealBtn = `<button class="btn small ghost" type="button" data-action="toggle-reveal">${state.reveal ? "hide secrets" : "reveal secrets"}</button>`;
 
-  const targets = table(["id", "host"], f.targets.map((t) => [esc(t.id), esc(t.host)]), "No targets recorded.");
+  const targets = table(["id", "host"], f.targets.map((t) => [esc(t.id), esc(t.host)]), "no marks on record yet.");
   const services = table(
     ["host", "port", "proto", "service", "product", "version"],
     f.services.map((s) => [esc(s.target), esc(s.port), esc(s.proto), esc(s.canon), esc(s.product), esc(s.version)]),
-    "No open services recorded.",
+    "no open doors on record yet.",
   );
   const creds = table(
     ["host", "principal", "secret", "kind", "port", "service"],
     f.credentials.map((c) => [esc(c.target), esc(c.principal), secretCell(c, state.revealed), esc(c.kind), esc(c.port ?? "-"), esc(c.service ?? "-")]),
-    "No credentials recorded.",
+    "no loot on record yet.",
   );
   const access = table(
     ["host", "principal", "level", "port", "service"],
     f.access_levels.map((a) => [esc(a.target), esc(a.principal), esc(a.level), esc(a.port ?? "-"), esc(a.service ?? "-")]),
-    "No access levels recorded.",
+    "no footholds on record yet.",
   );
 
   return `
     <div class="facts-layout">
       ${queryPanel(ctx)}
       <div class="facts-grid">
-        ${panel("Targets", plural(f.targets.length, "target"), targets)}
-        ${panel("Open services", plural(f.services.length, "service"), services)}
-        ${panel("Credentials", plural(f.credentials.length, "credential"), creds, revealBtn)}
-        ${panel("Access levels", plural(f.access_levels.length, "level"), access)}
+        ${panel("Marks", plural(f.targets.length, "target"), targets)}
+        ${panel("Open doors", plural(f.services.length, "service"), services)}
+        ${panel("Loot", plural(f.credentials.length, "credential"), creds, revealBtn)}
+        ${panel("Footholds", plural(f.access_levels.length, "level"), access)}
       </div>
     </div>`;
 }

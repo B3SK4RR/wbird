@@ -830,6 +830,23 @@ html[data-titlebar="start"] [data-action="win-close"] { background: #ff5f57; }
   border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px; background: var(--bg-2); transition: border-color 140ms var(--ease), color 140ms var(--ease); }
 .alt:hover { color: var(--text); border-color: var(--line-strong); background: var(--bg-3); }
 .alt.creed { color: var(--accent-strong); border-color: rgba(215,175,95,0.3); }
+.picker { position: relative; display: inline-flex; }
+.picker .pill.is-current { cursor: pointer; }
+.picker .pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.peek { position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; min-width: 210px; display: flex; flex-direction: column; gap: 2px; padding: 6px;
+  background: var(--bg-1); border: 1px solid var(--accent-line); border-radius: 10px; box-shadow: 0 10px 28px rgba(0,0,0,0.5);
+  opacity: 0; visibility: hidden; transform: translateY(-3px); transition: opacity 120ms var(--ease), transform 120ms var(--ease), visibility 0s linear 120ms; }
+.picker:hover .peek, .picker:focus-within .peek { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+.peek::before { content: ""; position: absolute; left: 0; right: 0; top: -8px; height: 8px; }
+.opt { appearance: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 18px; text-align: left;
+  font-family: var(--mono); font-size: 12px; color: var(--text-2); background: transparent; border: 1px solid transparent; border-radius: 7px; padding: 6px 9px; }
+.opt:hover, .opt:focus-visible { background: var(--bg-3); color: var(--text); border-color: var(--line-strong); }
+.opt.on { color: var(--accent-strong); background: var(--accent-soft); }
+.opt .star { color: var(--accent); }
+.opt .hint { font-size: 10.5px; letter-spacing: .06em; color: var(--ok); }
+.opt .hint.noisy { color: var(--warn); }
+.opt .hint.loud { color: var(--danger); }
+.peek-foot { font-family: var(--mono); font-size: 10px; color: var(--text-3); padding: 5px 9px 2px; border-top: 1px dashed var(--line); margin-top: 3px; }
 .why { margin: 10px 0 0; font-size: 12.5px; color: var(--text-2); line-height: 1.55; }
 
 .nerd { margin-top: 12px; }

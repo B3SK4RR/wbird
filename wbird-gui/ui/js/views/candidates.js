@@ -119,7 +119,9 @@ function pickersFor(route, selected) {
       const differsOnlyHere = v.every((a, q) => q === p || a === vec[q]);
       if (!differsOnlyHere || seen.has(v[p])) continue;
       seen.add(v[p]);
-      options.push({ ability: v[p], name: displayName(v[p]), index: c.index, creed: v[p] === creedVec[p], current: v[p] === current });
+      const avg = c.total_detection_risk / Math.max(1, vec.length);
+      options.push({ ability: v[p], name: displayName(v[p]), index: c.index, creed: v[p] === creedVec[p], current: v[p] === current,
+        noise: avg < 0.35 ? "quiet" : avg < 0.6 ? "noisy" : "loud" });
     }
     options.sort((a, b) => (a.creed === b.creed ? 0 : a.creed ? -1 : 1));
     return { options };
@@ -207,8 +209,14 @@ function pickerHtml(picker) {
   const chips = others.map((o) =>
     `<button class="alt${o.creed ? " creed" : ""}" type="button" data-action="select" data-index="${o.index}" title="swap this move to ${esc(o.name)}">${esc(o.name)}${o.creed ? ' <span class="star">★</span>' : ""}</button>`
   ).join("");
+  const peek = picker.options.map((o) =>
+    `<button class="opt${o.current ? " on" : ""}" type="button" data-action="select" data-index="${o.index}"${o.current ? ' aria-current="true"' : ""} title="${o.current ? "current pick" : `swap this move to ${esc(o.name)}`}"><span class="nm">${esc(o.name)}${o.creed ? ' <span class="star">★</span>' : ""}</span><span class="hint ${o.noise}">${o.noise}</span></button>`
+  ).join("");
   return `
-    <span class="pill is-current">${esc(current.name)}${current.creed ? ' <span class="star">★</span>' : ""}<span class="car">▾ ${plural(others.length, "other")}</span></span>
+    <span class="picker">
+      <span class="pill is-current" tabindex="0" aria-haspopup="true">${esc(current.name)}${current.creed ? ' <span class="star">★</span>' : ""}<span class="car">▾ ${plural(others.length, "other")}</span></span>
+      <span class="peek" role="group" aria-label="tools for this move">${peek}<span class="peek-foot">★ the creed's pick</span></span>
+    </span>
     <span class="alts">${chips}</span>`;
 }
 
