@@ -133,6 +133,10 @@ pub struct CandidateDto {
     pub abilities: Vec<String>,
     /// Only the steps that resolve to a real backend, in chain order. The list headline shows these.
     pub techniques: Vec<String>,
+    /// Ability id of each technique step, parallel to and in the same order as `techniques`.
+    pub technique_abilities: Vec<String>,
+    /// Backend category of each technique step, parallel to and in the same order as `techniques`.
+    pub technique_categories: Vec<&'static str>,
     /// Node labels along the chain: the start, then the node each step reaches.
     pub chain: Vec<String>,
 }
@@ -451,6 +455,8 @@ fn session_dto(view: &Loaded) -> SessionDto {
             pareto: front.iter().any(|f| f == c),
             abilities: c.steps.iter().map(|s| s.ability.clone()).collect(),
             techniques: techniques_of(&c.steps),
+            technique_abilities: technique_abilities_of(&c.steps),
+            technique_categories: technique_categories_of(&c.steps),
             chain: chain_labels(&view.graph, c, &masker),
         })
         .collect();
@@ -483,6 +489,16 @@ fn session_dto(view: &Loaded) -> SessionDto {
 /// The ability ids that resolve to a registered backend. Observed-fact edges are not techniques.
 pub fn techniques_of(steps: &[wbird::OperationStep]) -> Vec<String> {
     steps.iter().filter(|s| backends::find(&s.ability).is_some()).map(|s| s.ability.clone()).collect()
+}
+
+/// The ability id of each technique step, parallel to and in the same order as `techniques_of`.
+pub fn technique_abilities_of(steps: &[wbird::OperationStep]) -> Vec<String> {
+    steps.iter().filter(|s| backends::find(&s.ability).is_some()).map(|s| s.ability.clone()).collect()
+}
+
+/// The backend category of each technique step, parallel to and in the same order as `techniques_of`.
+pub fn technique_categories_of(steps: &[wbird::OperationStep]) -> Vec<&'static str> {
+    steps.iter().filter_map(|s| backends::find(&s.ability)).map(|b| b.category()).collect()
 }
 
 /// A node's fact label, or its masked id when the graph has no label for it.
@@ -929,6 +945,56 @@ mod tests {
             }
         }
         assert!(seen_searchsploit, "no searchsploit_lookup candidate was generated for the ssh service");
+    }
+
+    /// The candidate summary exposes `technique_abilities` and `technique_categories`, parallel
+    /// to and in the same order as `techniques`, filtered to backend steps only (observed-fact
+    /// edges like `has_service`/`has_credential`/`has_access` are excluded from all three).
+    #[test]
+    fn candidate_summary_exposes_technique_abilities_and_categories() {
+        let db = Scratch::new("cve-summary");
+        two_engagement_store(&db.path());
+        let goal = LoadRequest {
+            to: Some("hypothetical:access:10.10.11.5".to_string()),
+            ..req(&db.path(), Some(1))
+        };
+        let (_, view) = load(&goal);
+        let view = view.unwrap();
+        let dto = session_dto(&view);
+        let json = serde_json::to_value(&dto).unwrap();
+
+        let mut seen_non_empty = false;
+        let mut seen_searchsploit_category = false;
+        for (c, c_json) in dto.candidates.iter().zip(json["candidates"].as_array().unwrap()) {
+            assert_eq!(c.technique_abilities.len(), c.techniques.len());
+            assert_eq!(c.technique_categories.len(), c.techniques.len());
+            assert_eq!(&c.technique_abilities, &c.techniques);
+            assert_eq!(
+                c_json["technique_abilities"].as_array().unwrap().len(),
+                c.techniques.len(),
+                "technique_abilities must serialize under its snake_case field name"
+            );
+            assert_eq!(
+                c_json["technique_categories"].as_array().unwrap().len(),
+                c.techniques.len(),
+                "technique_categories must serialize under its snake_case field name"
+            );
+            for ability in &["has_service", "has_credential", "has_access", "service_access"] {
+                assert!(
+                    !c.technique_abilities.iter().any(|a| a == ability),
+                    "observed-fact edge {ability} leaked into technique_abilities"
+                );
+            }
+            if !c.techniques.is_empty() {
+                seen_non_empty = true;
+            }
+            if let Some(pos) = c.technique_abilities.iter().position(|a| a == "searchsploit_lookup") {
+                assert_eq!(c.technique_categories[pos], "vuln-scan");
+                seen_searchsploit_category = true;
+            }
+        }
+        assert!(seen_non_empty, "expected at least one candidate with technique steps");
+        assert!(seen_searchsploit_category, "expected a searchsploit_lookup technique with category vuln-scan");
     }
 
     fn audit_scratch(name: &str) -> std::path::PathBuf {
