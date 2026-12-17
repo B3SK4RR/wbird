@@ -15,6 +15,7 @@ pub mod coa;
 pub mod demo;
 pub mod graph;
 pub mod intel;
+pub mod orchestrate;
 pub mod session;
 pub mod tui;
 
