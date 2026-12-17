@@ -14,6 +14,8 @@ pub struct Args {
     pub engagement: Option<i64>,
     /// `--max-candidates <n|all>`. `usize::MAX` for `all`.
     pub max_candidates: usize,
+    /// `--export-bloodhound <out.json>`: write the attack graph as a BloodHound OpenGraph file and exit.
+    pub export_bloodhound: Option<String>,
 }
 
 /// Parses everything after the program name. The fact-store path may appear anywhere among the
@@ -26,6 +28,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(argv: I) -> Result<Args, Strin
     let mut theme = "dark".to_string();
     let mut engagement = None;
     let mut max_candidates = DEFAULT_MAX_CANDIDATES;
+    let mut export_bloodhound = None;
 
     let mut iter = argv.into_iter();
     while let Some(arg) = iter.next() {
@@ -33,6 +36,10 @@ pub fn parse_args<I: IntoIterator<Item = String>>(argv: I) -> Result<Args, Strin
             "--from" => from = iter.next(),
             "--to" => to = iter.next(),
             "--demo" => demo = true,
+            "--export-bloodhound" => {
+                export_bloodhound = Some(iter.next().ok_or("--export-bloodhound needs an output file path")?);
+            }
+            "--db" => db_path = Some(iter.next().ok_or("--db needs a fact-store path")?),
             "--theme" => theme = iter.next().unwrap_or(theme),
             "--engagement" => {
                 let v = iter.next().ok_or("--engagement needs an integer engagement id")?;
@@ -55,6 +62,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(argv: I) -> Result<Args, Strin
         theme,
         engagement,
         max_candidates,
+        export_bloodhound,
     })
 }
 
@@ -129,6 +137,16 @@ mod tests {
     fn unknown_flag_is_an_error_not_a_path() {
         let err = parse(&["--engagment", "7", "/tmp/beskar.db"]).unwrap_err();
         assert!(err.contains("--engagment"), "{err}");
+    }
+
+    #[test]
+    fn export_bloodhound_and_db_flags() {
+        let a = parse(&["--export-bloodhound", "/tmp/bh.json", "--db", "/tmp/s.db", "--engagement", "3"]).unwrap();
+        assert_eq!(a.export_bloodhound.as_deref(), Some("/tmp/bh.json"));
+        assert_eq!(a.db_path, "/tmp/s.db");
+        assert_eq!(a.engagement, Some(3));
+        assert!(parse(&["--export-bloodhound"]).is_err());
+        assert_eq!(parse(&[]).unwrap().export_bloodhound, None);
     }
 
     #[test]
