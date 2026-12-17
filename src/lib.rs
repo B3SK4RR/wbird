@@ -13,6 +13,7 @@ pub mod cli;
 pub mod coa;
 pub mod demo;
 pub mod graph;
+pub mod intel;
 pub mod session;
 pub mod tui;
 
